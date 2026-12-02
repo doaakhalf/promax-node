@@ -10,6 +10,8 @@ type CoachPackage = {
   plan: PackagePlan;
   months: number;
   price: number;
+  platformFee: number;
+  priceWithFees: number;
   fullPrice: number;
   reducedBy: number;
 };
@@ -19,6 +21,8 @@ type CoachPackages = {
   name?: string;
   email?: string | null;
   monthlyPrice: number;
+  monthlyPlatformFee: number;
+  monthlyPriceWithFees: number;
   packages: CoachPackage[];
 };
 
@@ -34,13 +38,14 @@ const PLAN_COLUMNS: { plan: PackagePlan; label: string }[] = [
   styles: `
     .pkg { white-space: nowrap; }
     .pkg .price { font-weight: 600; }
-    .pkg .off { font-size: 0.8rem; }
+    .pkg .off, .pkg .with-fees { font-size: 0.8rem; }
+    .pkg .with-fees { font-weight: 400; }
     .saved { color: #0f7a3a; }
     .raised { color: #b42318; }
   `,
   template: `
     <h1>Packages</h1>
-    <p class="muted">Coaches who set a 3, 6, or 12 month price. Reduction is monthly price × months, minus the package price they entered.</p>
+    <p class="muted">Coaches who set a 3, 6, or 12 month price. Reduction is monthly price × months, minus the package price they entered. "With fees" is the coach price plus the platform fee, which is what the athlete pays.</p>
     @if (error()) { <p class="err">{{ error() }}</p> }
     <div class="card table-wrap">
       <table>
@@ -59,11 +64,19 @@ const PLAN_COLUMNS: { plan: PackagePlan; label: string }[] = [
             <tr>
               <td>{{ c.name }}</td>
               <td>{{ c.email }}</td>
-              <td>{{ format(c.monthlyPrice) }}</td>
+              <td class="pkg">
+                <div class="price">
+                  {{ format(c.monthlyPrice) }}
+                  <span class="with-fees muted">| with fees {{ format(c.monthlyPriceWithFees) }} (fees {{ format(c.monthlyPlatformFee) }})</span>
+                </div>
+              </td>
               @for (col of columns; track col.plan) {
                 <td class="pkg">
                   @if (packageFor(c, col.plan); as pkg) {
-                    <div class="price">{{ format(pkg.price) }}</div>
+                    <div class="price">
+                      {{ format(pkg.price) }}
+                      <span class="with-fees muted">| with fees {{ format(pkg.priceWithFees) }} (fees {{ format(pkg.platformFee) }})</span>
+                    </div>
                     <div class="off" [class.saved]="pkg.reducedBy > 0" [class.raised]="pkg.reducedBy < 0">
                       {{ pkg.reducedBy > 0 ? 'reduced' : 'above monthly' }} {{ format(abs(pkg.reducedBy)) }}
                       <span class="muted">from {{ format(pkg.fullPrice) }}</span>

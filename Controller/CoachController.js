@@ -15,7 +15,7 @@ import { getIO } from "../config/socket.js";
 import { updateOpenWeeks, fetchAthleteCalendarData } from "./WorkoutCalendarController.js";
 import WorkoutCalendarResource from "../config/Resources/WorkoutCalendarResource.js";
 import { resetTime } from "../utils/resetTime.js";
-import { athletePriceMongoExpr, buildCoachPackages, decimalToNumber, PACKAGE_PLANS, normalizePackagePrice, toMoney } from "../utils/coachNetAmount.js";
+import { athletePriceMongoExpr, buildCoachPackages, decimalToNumber, PACKAGE_PLANS, normalizePackagePrice, toMoney, getSubscriptionAmounts, getPackageSubscriptionAmounts } from "../utils/coachNetAmount.js";
 import { formatExpiredSubscription, formatExpiredUser } from "../utils/expiredFormatters.js";
 import { displayName } from "../utils/displayName.js";
 import sanitizeHtml from "sanitize-html";
@@ -1321,16 +1321,20 @@ export const listCoachPackages = async (req, res, next) => {
       if (!user || user.deletedAt) continue;
 
       const monthlyPrice = toMoney(decimalToNumber(coach.monthlyPriceEgp));
+      const monthly = getSubscriptionAmounts(monthlyPrice);
       const packages = [];
       for (const plan of PACKAGE_ADMIN_ORDER) {
         const spec = PACKAGE_PLANS[plan];
         const price = decimalToNumber(coach[spec.field]);
         if (price <= 0) continue;
         const fullPrice = toMoney(monthlyPrice * spec.months);
+        const amounts = getPackageSubscriptionAmounts(monthlyPrice, price, spec.months);
         packages.push({
           plan,
           months: spec.months,
           price: toMoney(price),
+          platformFee: amounts.platformFee,
+          priceWithFees: amounts.amount,
           fullPrice,
           reducedBy: toMoney(fullPrice - price),
         });
@@ -1342,6 +1346,8 @@ export const listCoachPackages = async (req, res, next) => {
         name: displayName(user, { full: true }),
         email: user.email || null,
         monthlyPrice,
+        monthlyPlatformFee: monthly.platformFee,
+        monthlyPriceWithFees: monthly.amount,
         packages,
       });
     }
