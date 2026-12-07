@@ -60,6 +60,10 @@ type HistoryLineItem = {
   weeklyRate?: number;
   allocatedAmount?: number;
   isEligible?: boolean;
+  requiredDaysCount?: number;
+  followUpApplied?: boolean;
+  followUpDaysCount?: number;
+  payoutPercentage?: number;
 };
 
 type PayoutDetails = {
@@ -472,6 +476,12 @@ type PayoutDetails = {
                                                     <td>
                                                       @if (item.isEligible) {
                                                         <span class="elig-chip ok">yes</span>
+                                                        @if (item.followUpApplied) {
+                                                          <span class="muted">
+                                                            follow-up {{ item.followUpDaysCount ?? 0 }}/{{ item.requiredDaysCount ?? 0 }}
+                                                            · {{ item.payoutPercentage ?? 100 }}%
+                                                          </span>
+                                                        }
                                                       } @else {
                                                         <span class="elig-chip warn">no</span>
                                                       }
@@ -756,6 +766,10 @@ export class PayoutBatchesComponent implements OnInit {
               weekIndex?: number;
               amount?: number;
               isEligible?: boolean;
+              requiredDaysCount?: number;
+              followUpApplied?: boolean;
+              followUpDaysCount?: number;
+              payoutPercentage?: number;
             }>;
             grossAmount?: number;
             platformFee?: number;
@@ -779,6 +793,10 @@ export class PayoutBatchesComponent implements OnInit {
                 weeklyRate: item.weeklyRate,
                 allocatedAmount: week.amount,
                 isEligible: week.isEligible,
+                requiredDaysCount: week.requiredDaysCount,
+                followUpApplied: week.followUpApplied,
+                followUpDaysCount: week.followUpDaysCount,
+                payoutPercentage: week.payoutPercentage,
               });
             }
           }

@@ -13,3 +13,6 @@ coverage
 .angular
 tmp
 temp
+
+# Local isolated demo, never deployed
+demo

@@ -1,6 +1,7 @@
 import WorkoutCalendar from "../Models/WorkoutCalendar.js";
 import { updateOpenWeeks } from "../Controller/WorkoutCalendarController.js";
 import { compareDates, resetTime } from "./resetTime.js";
+import { getStopRecord } from "./subscriptionStop.js";
 
 export const MAX_FREEZE_DAYS = 14;
 
@@ -81,6 +82,9 @@ const ensureActiveSubscription = (subscription) => {
   }
   if (subscription.status !== "active") {
     throw new FreezeError(400, "Only active subscriptions can be frozen");
+  }
+  if (getStopRecord(subscription)) {
+    throw new FreezeError(400, "This subscription is scheduled to stop");
   }
 };
 

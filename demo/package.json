@@ -1,0 +1,24 @@
+{
+  "name": "promax-demo",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "verify-isolation": "node run.mjs verify-isolation.mjs",
+    "test": "node run.mjs scenario.test.mjs",
+    "demo": "node run.mjs scenario.test.mjs --keep",
+    "test:package": "node run.mjs package-plan.test.mjs",
+    "demo:package": "node run.mjs package-plan.test.mjs --keep",
+    "test:stop": "node run.mjs stop-subscription.test.mjs",
+    "demo:stop": "node run.mjs stop-subscription.test.mjs --keep",
+    "reset": "node run.mjs stack.mjs reset",
+    "start": "node run.mjs stack.mjs start",
+    "stop": "node run.mjs stack.mjs stop",
+    "status": "node run.mjs stack.mjs status",
+    "mcp": "node run.mjs mcp-server.mjs",
+    "dashboard": "node dashboard.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "zod": "^4.6.7"
+  }
+}

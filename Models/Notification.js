@@ -20,6 +20,7 @@ const notificationSchema = new Schema({
       "subscription_approved",
       "subscription_rejected",
       "subscription_refunded",
+      "subscription_stopped",
       "subscription_request",
       "payment_verified",
       "payout_paid",

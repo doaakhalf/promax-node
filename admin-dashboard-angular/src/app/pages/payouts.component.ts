@@ -1,4 +1,4 @@
-import { DatePipe } from '@angular/common';
+import { DatePipe, DecimalPipe } from '@angular/common';
 import { Component, inject, OnDestroy, OnInit, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { map } from 'rxjs';
@@ -21,6 +21,11 @@ type WeekBreakdown = {
   ineligibleReasonLabel?: string | null;
   assignedDaysCount?: number;
   requiredDaysCount?: number;
+  followUpApplied?: boolean;
+  followUpDaysCount?: number;
+  payoutPercentage?: number;
+  withheldAmount?: number;
+  followUpFinal?: boolean;
 };
 
 type UpcomingRow = {
@@ -55,6 +60,10 @@ type HistoryLineItem = {
   grossAmount?: number;
   isEligible?: boolean;
   ineligibleReason?: string | null;
+  requiredDaysCount?: number;
+  followUpApplied?: boolean;
+  followUpDaysCount?: number;
+  payoutPercentage?: number;
 };
 
 type Payout = {
@@ -94,11 +103,12 @@ type CoachDetails = {
   eligibleWeeksCount?: number;
   ineligibleWeeksCount?: number;
   items?: PayoutItem[];
+  followUpBasePct?: number;
 } & PayInfo;
 
 @Component({
   selector: 'app-payouts',
-  imports: [DatePipe, FormsModule, ScrollSentinelComponent],
+  imports: [DatePipe, DecimalPipe, FormsModule, ScrollSentinelComponent],
   styles: `
     .tabs {
       display: flex;
@@ -524,7 +534,11 @@ type CoachDetails = {
                             </button>
                           }
                         </div>
-                        <p class="muted">Eligible weeks pay weeklyRate = coachNet / 4. Platform fee is not included.</p>
+                        <p class="muted">Eligible weeks pay weeklyRate = coachNet / 4. Platform fee is not included. @if (d.followUpBasePct !== undefined) {
+                            For subscriptions under the follow-up rule, a fully assigned week pays
+                            {{ d.followUpBasePct }}% plus up to {{ 100 - d.followUpBasePct | number:'1.0-2' }}% by follow-up days.
+                          }
+                        </p>
                         @if (d.message) {
                           <p class="reason-chip zero" style="margin: 0.5rem 0">{{ d.message }}</p>
                         }
@@ -579,6 +593,15 @@ type CoachDetails = {
                                             <span>{{ money(w.amount) }}</span>
                                             @if (w.isEligible) {
                                               <span class="elig-chip ok">eligible</span>
+                                              @if (w.followUpApplied) {
+                                                <span [class]="(w.payoutPercentage ?? 100) < 100 ? 'elig-chip warn' : 'elig-chip ok'">
+                                                  follow-up {{ w.followUpDaysCount ?? 0 }}/{{ w.requiredDaysCount ?? 0 }}
+                                                  · {{ w.payoutPercentage ?? 100 }}%
+                                                </span>
+                                                @if (!w.followUpFinal) {
+                                                  <span class="muted">week not over, may increase</span>
+                                                }
+                                              }
                                             } @else {
                                               <span class="elig-chip warn">{{ w.ineligibleReasonLabel || w.ineligibleReason || 'ineligible' }}</span>
                                               @if (w.requiredDaysCount) {
@@ -775,6 +798,12 @@ type CoachDetails = {
                                   <td>
                                     @if (item.isEligible) {
                                       <span class="elig-chip ok">yes</span>
+                                      @if (item.followUpApplied) {
+                                        <span class="muted">
+                                          follow-up {{ item.followUpDaysCount ?? 0 }}/{{ item.requiredDaysCount ?? 0 }}
+                                          · {{ item.payoutPercentage ?? 100 }}%
+                                        </span>
+                                      }
                                     } @else {
                                       <span class="elig-chip warn">no</span>
                                     }

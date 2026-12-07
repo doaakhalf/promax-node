@@ -3,19 +3,27 @@ import Subscription from "../Models/Subscription.js";
 import WorkoutCalendar from "../Models/WorkoutCalendar.js";
 import WorkoutAssignment from "../Models/WorkoutAssignment.js";
 import Athlete from "../Models/Athlete.js";
-import Conversation from "../Models/Conversation.js";
-import Message from "../Models/Message.js";
 import WorkoutCalendarResource from "../config/Resources/WorkoutCalendarResource.js";
 import { getAssignmentById } from "../services/NutritionLibraryService.js";
 import SubscriptionPayment from "../Models/SubscriptionPayment.js";
 import SubscriptionPaymentResource from "../config/Resources/SubscriptionPaymentResource.js";
 import { resetTime } from "../utils/resetTime.js";
+import { countDaysInWindow, loadFollowUpDayKeysByAthlete } from "../utils/followUp.js";
 import {
   applySubscriptionFreeze,
   applySubscriptionUnfreeze,
   buildFreezeInfo,
   FreezeError,
 } from "../utils/subscriptionFreeze.js";
+import {
+  applySubscriptionStop,
+  buildStopInfo,
+  previewSubscriptionStop,
+  StopError,
+} from "../utils/subscriptionStop.js";
+import { listStoppedSubscriptions } from "../services/earningsService.js";
+import NotificationService from "../services/NotificationService.js";
+import { displayName } from "../utils/displayName.js";
 
 const toNumber = (value) => {
   if (value === null || value === undefined) return 0;
@@ -96,17 +104,6 @@ const pickCalendarForSubscription = (calendars, subscription) => {
   );
 };
 
-const countDaysInWindow = (dayKeys, startDate, endDate) => {
-  if (!dayKeys?.size) return 0;
-  const start = startDate.getTime();
-  const end = endDate.getTime();
-  let count = 0;
-  for (const key of dayKeys) {
-    if (key >= start && key <= end) count += 1;
-  }
-  return count;
-};
-
 const calendarMessageRange = (calendars) => {
   let start = null;
   let end = null;
@@ -120,68 +117,6 @@ const calendarMessageRange = (calendars) => {
     }
   }
   return { start, end };
-};
-
-const loadFollowUpDayKeysByAthlete = async (coachId, athleteIds, rangeStart, rangeEnd) => {
-  const daysByAthlete = new Map();
-  if (!athleteIds.length || !rangeStart || !rangeEnd) return daysByAthlete;
-
-  const conversations = await Conversation.find({
-    type: "coach_athlete",
-    coachId,
-    athleteId: { $in: athleteIds },
-  })
-    .select("_id athleteId")
-    .lean();
-
-  if (!conversations.length) return daysByAthlete;
-
-  const athleteByConversation = new Map(
-    conversations.map((conversation) => [
-      conversation._id.toString(),
-      conversation.athleteId.toString(),
-    ])
-  );
-
-  const rangeEndExclusive = new Date(resetTime(rangeEnd));
-  rangeEndExclusive.setUTCDate(rangeEndExclusive.getUTCDate() + 1);
-
-  const groupedDays = await Message.aggregate([
-    {
-      $match: {
-        conversationId: { $in: conversations.map((conversation) => conversation._id) },
-        senderRole: "coach",
-        createdAt: {
-          $gte: resetTime(rangeStart),
-          $lt: rangeEndExclusive,
-        },
-      },
-    },
-    {
-      $group: {
-        _id: {
-          conversationId: "$conversationId",
-          day: {
-            $dateToString: {
-              format: "%Y-%m-%d",
-              date: "$createdAt",
-              timezone: "UTC",
-            },
-          },
-        },
-      },
-    },
-  ]);
-
-  for (const row of groupedDays) {
-    const athleteId = athleteByConversation.get(row._id.conversationId.toString());
-    if (!athleteId || !row._id.day) continue;
-    const dayKey = resetTime(`${row._id.day}T00:00:00.000Z`).getTime();
-    if (!daysByAthlete.has(athleteId)) daysByAthlete.set(athleteId, new Set());
-    daysByAthlete.get(athleteId).add(dayKey);
-  }
-
-  return daysByAthlete;
 };
 
 const buildWeeksSummary = (calendar, followUpDayKeys = null) => {
@@ -390,6 +325,7 @@ export const getCoachSubscriptionTrainees = async (req, res) => {
           startDate: resetTime(sub.startDate),
           endDate: resetTime(sub.endDate),
           freeze: buildFreezeInfo(sub),
+          stop: buildStopInfo(sub),
         },
         workoutCalendar: buildAssignmentStatus(calendar, followUpDayKeys),
       };
@@ -587,7 +523,7 @@ export const listProcessedSubscriptionPayments = async (req, res) => {
         .select("subscriptionId paymentImage uploadedAt verifiedAt verifiedBy status rejectionReason deletedAt")
         .populate({
           path: "subscriptionId",
-          select: "subscriptionPlan amount platformFee coachNetAmount currency paymentMethod transactionId startDate endDate renewalDate coachId athleteId",
+          select: "subscriptionPlan amount platformFee coachNetAmount currency paymentMethod transactionId startDate endDate renewalDate coachId athleteId status metadata",
           populate: [
             { path: "coachId", select: "firstName lastName email phoneNumber profileImage" },
             { path: "athleteId", select: "firstName lastName email phoneNumber profileImage" },
@@ -609,6 +545,89 @@ export const listProcessedSubscriptionPayments = async (req, res) => {
         total,
         totalPages: Math.ceil(total / limit),
       },
+    });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+
+const sendStopError = (res, error) =>
+  res
+    .status(error instanceof StopError ? error.statusCode : 500)
+    .json({ status: "error", message: error.message });
+
+// The reason is for admins only: it is deliberately left out of this notification.
+const notifyCoachOfStop = async (subscription, adminId) => {
+  const athlete = await User.findById(subscription.athleteId).select("firstName lastName email").lean();
+  const athleteName = displayName(athlete);
+  const stopDate = resetTime(subscription.metadata.stop.stopDate).toISOString().slice(0, 10);
+  await NotificationService.sendNotification({
+    recipientId: subscription.coachId,
+    senderId: adminId,
+    type: "subscription_stopped",
+    title: "⛔ تم إيقاف اشتراك متدرب",
+    message: `تم إيقاف اشتراك المتدرب ${athleteName} بداية من ${stopDate}. الأسابيع المنتهية قبل هذا التاريخ تُحسب ضمن أرباحك حسب قواعد التعيين والمتابعة.`,
+    data: {
+      subscriptionId: subscription._id.toString(),
+      coachId: subscription.coachId.toString(),
+      athleteId: subscription.athleteId.toString(),
+      athleteName,
+      stopDate,
+    },
+  });
+};
+
+export const previewStopSubscription = async (req, res) => {
+  try {
+    const data = await previewSubscriptionStop({
+      subscriptionId: req.params.subscriptionId,
+      stopDate: req.query.stopDate,
+    });
+    return res.status(200).json({ status: "success", data });
+  } catch (error) {
+    return sendStopError(res, error);
+  }
+};
+
+export const stopSubscription = async (req, res) => {
+  try {
+    const { stopDate, reason } = req.body || {};
+    const subscription = await applySubscriptionStop({
+      subscriptionId: req.params.subscriptionId,
+      stopDate,
+      reason,
+      adminId: req.userId,
+    });
+
+    try {
+      await notifyCoachOfStop(subscription, req.userId);
+    } catch (error) {
+      console.error("Error sending subscription stop notification:", error);
+    }
+
+    const stop = buildStopInfo(subscription);
+    return res.status(200).json({
+      status: "success",
+      message: stop.isScheduled
+        ? "Subscription scheduled to stop"
+        : "Subscription stopped",
+      data: { subscriptionId: subscription._id, status: subscription.status, stop },
+    });
+  } catch (error) {
+    return sendStopError(res, error);
+  }
+};
+
+export const listStopped = async (req, res) => {
+  try {
+    const { coachId, from, to, page, limit } = req.query;
+    const result = await listStoppedSubscriptions({ coachId, from, to, page, limit });
+    return res.status(200).json({
+      success: true,
+      data: result.items,
+      summary: result.summary,
+      pagination: result.pagination,
     });
   } catch (error) {
     return res.status(500).json({ success: false, message: error.message });

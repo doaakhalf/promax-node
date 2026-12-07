@@ -7,14 +7,20 @@ import { snapshotWorkoutsForCalendars } from "./workoutSnapshotService.js";
 
 const TERMINAL_SUBSCRIPTION_STATUSES = ["expired", "cancelled", "rejected", "refunded"];
 
-export const expireEndedSubscriptions = async ({ asOf = new Date(), dryRun = false } = {}) => {
+export const expireEndedSubscriptions = async ({
+  asOf = new Date(),
+  dryRun = false,
+  subscriptionId = null,
+} = {}) => {
   const today = resetTime(asOf);
 
   const query = {
     deletedAt: null,
     status: { $nin: TERMINAL_SUBSCRIPTION_STATUSES },
-    endDate: { $lt: today },
+    // Ended on schedule, or stopped by an admin from a date that has arrived.
+    $or: [{ endDate: { $lt: today } }, { "metadata.stop.stopDate": { $lte: today } }],
   };
+  if (subscriptionId) query._id = subscriptionId;
 
   const subscriptions = await Subscription.find(query)
     .select("_id paymentStatus coachId athleteId")

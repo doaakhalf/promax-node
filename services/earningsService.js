@@ -2,6 +2,7 @@ import Subscription from "../Models/Subscription.js";
 import SubscriptionPayment from "../Models/SubscriptionPayment.js";
 import WorkoutCalendar from "../Models/WorkoutCalendar.js";
 import CoachPayout from "../Models/CoachPayout.js";
+import AthleteTransfer from "../Models/AthleteTransfer.js";
 import Coach from "../Models/Coach.js";
 import User from "../Models/User.js";
 import { compareDates, resetTime } from "../utils/resetTime.js";
@@ -26,6 +27,15 @@ import {
   getScheduledDateForPeriod,
 } from "../utils/payoutPeriods.js";
 import { displayName } from "../utils/displayName.js";
+import {
+  countDaysInWindow,
+  followUpPairKey,
+  getFollowUpPayoutPercentage,
+  getFollowUpRuleConfig,
+  isFollowUpRuleApplied,
+  loadFollowUpDayKeysByPair,
+} from "../utils/followUp.js";
+import { buildStopInfo, isWeekStopped } from "../utils/subscriptionStop.js";
 
 const weekKey = (weekStart, weekEnd) =>
   `${resetTime(weekStart).toISOString()}-${resetTime(weekEnd).toISOString()}`;
@@ -98,6 +108,7 @@ const loadEarningsContext = async (subscriptions) => {
       calendarMap: new Map(),
       paymentBySubscriptionId: new Map(),
       paidWeekKeysBySubscriptionId: new Map(),
+      followUpDaysByPair: new Map(),
     };
   }
 
@@ -155,11 +166,36 @@ const loadEarningsContext = async (subscriptions) => {
     }
   }
 
+  // Follow-up days are only needed for subscriptions under the follow-up rule.
+  const ruleConfig = getFollowUpRuleConfig();
+  const followUpPairs = [];
+  let followUpRangeStart = null;
+  let followUpRangeEnd = null;
+  for (const subscription of visibleSubscriptions) {
+    if (!isFollowUpRuleApplied(subscription, ruleConfig)) continue;
+    followUpPairs.push({ coachId: subscription.coachId, athleteId: subscription.athleteId });
+    const calendar = calendarMap.get(subscription._id.toString());
+    for (const week of getBillingWeeks(subscription, calendar)) {
+      if (!followUpRangeStart || week.billingWeekStart < followUpRangeStart) {
+        followUpRangeStart = week.billingWeekStart;
+      }
+      if (!followUpRangeEnd || week.billingWeekEnd > followUpRangeEnd) {
+        followUpRangeEnd = week.billingWeekEnd;
+      }
+    }
+  }
+  const followUpDaysByPair = await loadFollowUpDayKeysByPair(
+    followUpPairs,
+    followUpRangeStart,
+    followUpRangeEnd
+  );
+
   return {
     athleteMap,
     calendarMap,
     paymentBySubscriptionId,
     paidWeekKeysBySubscriptionId,
+    followUpDaysByPair,
   };
 };
 
@@ -174,6 +210,9 @@ const buildLineItem = ({
   isPaid,
   expired = false,
   carryOutstanding = false,
+  followUpDayKeys = null,
+  today = resetTime(new Date()),
+  ruleConfig = getFollowUpRuleConfig(),
 }) => {
   const { amount: grossAmount, platformFee, coachNetAmount } = resolveSubscriptionAmounts(subscription);
   const weeklyRate = getPlanWeeklyRate(coachNetAmount, subscription.subscriptionPlan);
@@ -203,6 +242,8 @@ const buildLineItem = ({
     ineligibleReason = "pending_payment";
   } else if (paidWeekKeys.has(key)) {
     ineligibleReason = "already_paid";
+  } else if (isWeekStopped(subscription, week)) {
+    ineligibleReason = "subscription_stopped";
   } else if (eligibility.eligible && (inPeriod || outstandingCarry)) {
     isEligible = true;
     allocatedAmount = weeklyRate;
@@ -210,6 +251,29 @@ const buildLineItem = ({
     ineligibleReason = "partial_week";
   } else {
     ineligibleReason = eligibility.reason;
+  }
+
+  // Follow-up rule: a fully assigned week pays basePct, plus the rest in
+  // proportion to the days the coach followed up.
+  const followUpApplied = isFollowUpRuleApplied(subscription, ruleConfig);
+  let followUpDaysCount = 0;
+  let payoutPercentage = 100;
+  let withheldAmount = 0;
+  if (followUpApplied) {
+    followUpDaysCount = countDaysInWindow(
+      followUpDayKeys,
+      week.billingWeekStart,
+      week.billingWeekEnd
+    );
+    if (isEligible) {
+      payoutPercentage = getFollowUpPayoutPercentage(
+        followUpDaysCount,
+        eligibility.requiredDaysCount,
+        ruleConfig.basePct
+      );
+      allocatedAmount = toMoney((weeklyRate * payoutPercentage) / 100);
+      withheldAmount = toMoney(weeklyRate - allocatedAmount);
+    }
   }
 
   return {
@@ -233,6 +297,11 @@ const buildLineItem = ({
     isPartialNew: week.weekIndex === 1,
     assignedDaysCount: eligibility.assignedDaysCount,
     requiredDaysCount: eligibility.requiredDaysCount,
+    followUpApplied,
+    followUpDaysCount,
+    payoutPercentage,
+    withheldAmount,
+    followUpFinal: compareDates(today, week.billingWeekEnd) > 0,
   };
 };
 
@@ -270,6 +339,7 @@ const buildLineItemsFromSubscriptions = (
     calendarMap,
     paymentBySubscriptionId,
     paidWeekKeysBySubscriptionId,
+    followUpDaysByPair = new Map(),
   },
   periodStart,
   periodEnd,
@@ -277,6 +347,7 @@ const buildLineItemsFromSubscriptions = (
 ) => {
   const today = resetTime(asOf);
   const lineItems = [];
+  const ruleConfig = getFollowUpRuleConfig();
 
   for (const subscription of subscriptions) {
     if (isHiddenSubscriptionStatus(subscription.status)) continue;
@@ -289,6 +360,9 @@ const buildLineItemsFromSubscriptions = (
       paidWeekKeysBySubscriptionId.get(subscription._id.toString()) ?? new Set();
 
     const weeks = getBillingWeeks(subscription, calendar);
+    const followUpDayKeys =
+      followUpDaysByPair.get(followUpPairKey(subscription.coachId, subscription.athleteId)) ??
+      null;
 
     for (const week of weeks) {
       const item = buildLineItem({
@@ -302,6 +376,9 @@ const buildLineItemsFromSubscriptions = (
         isPaid,
         expired,
         carryOutstanding,
+        followUpDayKeys,
+        today,
+        ruleConfig,
       });
 
       const inPeriod = weekQualifiesForPeriod(week.billingWeekEnd, periodStart, periodEnd);
@@ -346,6 +423,7 @@ const INELIGIBLE_REASON_LABELS_AR = {
   pending_payment: "اشتراك المتدرب لم يُدفع بعد",
   already_paid: "تم صرف هذا الأسبوع مسبقاً",
   partial_week: "الأسبوع خارج فترة التحويل الحالية",
+  subscription_stopped: "تم إيقاف الاشتراك قبل اكتمال هذا الأسبوع",
 };
 
 const REASON_PRIORITY = ["no_assignment", "pending_payment", "already_paid", "partial_week"];
@@ -368,6 +446,8 @@ const buildZeroAmountMessage = (primaryReason, count) => {
       return `المستحق ٠ ج.م لأن ${n} ${weekWord} تم صرفها مسبقاً`;
     case "partial_week":
       return `المستحق ٠ ج.م لأن ${n} ${weekWord} خارج فترة التحويل الحالية`;
+    case "subscription_stopped":
+      return `المستحق ٠ ج.م لأن الاشتراك تم إيقافه`;
     default:
       return `المستحق ٠ ج.م`;
   }
@@ -428,6 +508,11 @@ const enrichWeekFromLineItem = (item) => ({
   ineligibleReasonLabel: getIneligibleReasonLabel(item.ineligibleReason),
   assignedDaysCount: item.assignedDaysCount ?? 0,
   requiredDaysCount: item.requiredDaysCount ?? 0,
+  followUpApplied: item.followUpApplied ?? false,
+  followUpDaysCount: item.followUpDaysCount ?? 0,
+  payoutPercentage: item.payoutPercentage ?? 100,
+  withheldAmount: toMoney(decimalToNumber(item.withheldAmount)),
+  followUpFinal: item.followUpFinal ?? true,
 });
 
 const periodSummaryFields = (lineItems, amount) => {
@@ -1238,7 +1323,12 @@ export const listPayoutBatchMonths = async ({ status } = {}) => {
           $sum: {
             $cond: [
               { $in: ["$status", ["active", "expired", "paused"]] },
-              { $toDouble: { $ifNull: ["$platformFee", 0] } },
+              {
+                $subtract: [
+                  { $toDouble: { $ifNull: ["$platformFee", 0] } },
+                  { $ifNull: ["$metadata.stop.refundPlatformFee", 0] },
+                ],
+              },
               0,
             ],
           },
@@ -1249,6 +1339,11 @@ export const listPayoutBatchMonths = async ({ status } = {}) => {
   const startedByMonth = new Map(
     startedRows.map((row) => [`${row._id.year}-${row._id.month}`, row])
   );
+
+  const { byMonth: withheldFeeByMonth } = await getWithheldTotals();
+  for (const [key, row] of startedByMonth) {
+    row.platformProfit -= withheldFeeByMonth.get(key) || 0;
+  }
 
   // Months with app earnings but no payouts yet must still be listed
   for (const row of startedRows) {
@@ -1547,4 +1642,371 @@ export const markPayoutPaid = async (
   payout.notes = notes || null;
   await payout.save();
   return { payout, newlyPaid: true };
+};
+
+const transferKey = (type, subscriptionId, weekIndex = 0) => `${type}:${subscriptionId}:${weekIndex}`;
+
+const loadTransferMap = async (type, subscriptionIds) => {
+  if (!subscriptionIds.length) return new Map();
+  const transfers = await AthleteTransfer.find({
+    type,
+    subscriptionId: { $in: subscriptionIds },
+  }).lean();
+  return new Map(
+    transfers.map((t) => [
+      transferKey(t.type, t.subscriptionId, t.weekIndex),
+      { amount: t.amount, reference: t.reference, transferredAt: t.transferredAt },
+    ])
+  );
+};
+
+/** Splits what athletes are owed into already transferred and still pending. */
+const transferTotals = (rows, amountOf) => {
+  let totalTransferred = 0;
+  let totalPending = 0;
+  for (const row of rows) {
+    if (row.transfer) totalTransferred = toMoney(totalTransferred + row.transfer.amount);
+    else totalPending = toMoney(totalPending + amountOf(row));
+  }
+  return { totalTransferred, totalPending };
+};
+
+const WITHHELD_REASON_LABELS = {
+  no_assignment: "Training not fully assigned",
+  partial_follow_up: "Follow-up days below required",
+};
+
+/**
+ * Coach share that was NOT paid out for weeks that are already over:
+ * - no_assignment: the week's training was not fully assigned (whole weekly rate).
+ * - partial_follow_up: assigned, but follow-up days were below the requirement
+ *   (the withheld part of the weekly rate; only for subscriptions under the rule).
+ * Computed live from subscriptions, calendars and messages. Weeks still running
+ * are excluded because they can still change.
+ */
+const collectWithheldRows = async ({
+  coachId,
+  reason,
+  from,
+  to,
+  asOf = new Date(),
+} = {}) => {
+  const today = resetTime(asOf);
+  const query = {
+    deletedAt: null,
+    status: { $nin: ["rejected", "refunded", "cancelled", "pending"] },
+    startDate: { $lte: today },
+  };
+  if (coachId) query.coachId = coachId;
+
+  const subscriptions = await Subscription.find(query).lean();
+  const context = await loadEarningsContext(subscriptions);
+  const coachIds = [...new Set(subscriptions.map((s) => s.coachId.toString()))];
+  const coaches = coachIds.length
+    ? await User.find({ _id: { $in: coachIds } }).select("firstName lastName email").lean()
+    : [];
+  const coachMap = new Map(coaches.map((c) => [c._id.toString(), c]));
+  const ruleConfig = getFollowUpRuleConfig();
+  const fromDate = from ? resetTime(new Date(from)) : null;
+  const toDate = to ? resetTime(new Date(to)) : null;
+
+  const rows = [];
+  for (const subscription of subscriptions) {
+    if (!isSuccessfullyPaid(subscription, context.paymentBySubscriptionId)) continue;
+
+    const calendar = context.calendarMap.get(subscription._id.toString());
+    const athlete = context.athleteMap.get(subscription.athleteId?.toString());
+    const coach = coachMap.get(subscription.coachId.toString());
+    const { amount: grossAmount, platformFee, coachNetAmount } =
+      resolveSubscriptionAmounts(subscription);
+    const weeklyRate = getPlanWeeklyRate(coachNetAmount, subscription.subscriptionPlan);
+    if (!(weeklyRate > 0)) continue;
+
+    const followUpApplied = isFollowUpRuleApplied(subscription, ruleConfig);
+    const followUpDayKeys =
+      context.followUpDaysByPair.get(
+        followUpPairKey(subscription.coachId, subscription.athleteId)
+      ) ?? null;
+
+    for (const week of getBillingWeeks(subscription, calendar)) {
+      // Week must be over, otherwise the numbers can still change.
+      if (compareDates(week.billingWeekEnd, today) >= 0) continue;
+      // Refunded to the athlete, so not platform money.
+      if (isWeekStopped(subscription, week)) continue;
+      if (fromDate && compareDates(week.billingWeekEnd, fromDate) < 0) continue;
+      if (toDate && compareDates(week.billingWeekEnd, toDate) > 0) continue;
+
+      const eligibility = isWeekEligible(
+        calendar,
+        week.billingWeekStart,
+        week.billingWeekEnd,
+        week
+      );
+
+      let withheldReason = null;
+      let paidAmount = 0;
+      let followUpDaysCount = null;
+      let payoutPercentage = 0;
+
+      if (!eligibility.eligible) {
+        withheldReason = "no_assignment";
+        if (followUpApplied) {
+          followUpDaysCount = countDaysInWindow(
+            followUpDayKeys,
+            week.billingWeekStart,
+            week.billingWeekEnd
+          );
+        }
+      } else if (followUpApplied) {
+        followUpDaysCount = countDaysInWindow(
+          followUpDayKeys,
+          week.billingWeekStart,
+          week.billingWeekEnd
+        );
+        payoutPercentage = getFollowUpPayoutPercentage(
+          followUpDaysCount,
+          eligibility.requiredDaysCount,
+          ruleConfig.basePct
+        );
+        paidAmount = toMoney((weeklyRate * payoutPercentage) / 100);
+        if (paidAmount < weeklyRate) withheldReason = "partial_follow_up";
+      }
+
+      if (!withheldReason) continue;
+      if (reason && reason !== withheldReason) continue;
+
+      const withheldAmount = toMoney(weeklyRate - paidAmount);
+      // The app fee follows the withheld share: half a week withheld = half its fee.
+      const withheldPlatformFee = toMoney((withheldAmount * platformFee) / coachNetAmount);
+
+      rows.push({
+        id: `${subscription._id}:${week.weekIndex}`,
+        reason: withheldReason,
+        reasonLabel: WITHHELD_REASON_LABELS[withheldReason],
+        withheldAmount,
+        withheldPlatformFee,
+        athleteAmount: toMoney(withheldAmount + withheldPlatformFee),
+        paidAmount,
+        weeklyRate,
+        payoutPercentage,
+        weekIndex: week.weekIndex,
+        weekStart: week.billingWeekStart,
+        weekEnd: week.billingWeekEnd,
+        weekLabel: formatPeriodLabel(week.billingWeekStart, week.billingWeekEnd),
+        assignedDaysCount: eligibility.assignedDaysCount,
+        requiredDaysCount: eligibility.requiredDaysCount,
+        followUpApplied,
+        followUpDaysCount,
+        subscriptionId: subscription._id,
+        subscriptionPlan: subscription.subscriptionPlan,
+        subscriptionStatus: subscription.status,
+        subscriptionStartDate: subscription.startDate,
+        subscriptionEndDate: subscription.endDate,
+        subscriptionCreatedAt: subscription.createdAt,
+        grossAmount,
+        platformFee,
+        coachNetAmount,
+        coach: {
+          id: subscription.coachId,
+          name: formatAthleteName(coach),
+          email: coach?.email || null,
+        },
+        athlete: {
+          id: subscription.athleteId,
+          name: formatAthleteName(athlete),
+          email: athlete?.email || null,
+        },
+      });
+    }
+  }
+
+  return rows;
+};
+
+/** Money from withheld weeks that belongs to athletes, by coach and by subscription start month. */
+export const getWithheldTotals = async () => {
+  const byCoach = new Map();
+  const byMonth = new Map();
+  const add = (map, key, value) => map.set(key, toMoney((map.get(key) || 0) + value));
+
+  for (const row of await collectWithheldRows()) {
+    const start = new Date(row.subscriptionStartDate);
+    const coachKey = String(row.coach.id);
+    const totals = byCoach.get(coachKey) || { coachShare: 0, platformFee: 0 };
+    byCoach.set(coachKey, {
+      coachShare: toMoney(totals.coachShare + row.withheldAmount),
+      platformFee: toMoney(totals.platformFee + row.withheldPlatformFee),
+    });
+    add(byMonth, `${start.getUTCFullYear()}-${start.getUTCMonth() + 1}`, row.withheldPlatformFee);
+  }
+
+  return { byCoach, byMonth };
+};
+
+export const listWithheldEarnings = async ({ page = 1, limit = 20, ...filters } = {}) => {
+  const rows = await collectWithheldRows(filters);
+
+  rows.sort((a, b) => {
+    const diff = resetTime(b.weekEnd) - resetTime(a.weekEnd);
+    return diff !== 0 ? diff : a.id.localeCompare(b.id);
+  });
+
+  const byReason = {};
+  let totalWithheld = 0;
+  let totalPlatformFee = 0;
+  for (const row of rows) {
+    totalWithheld = toMoney(totalWithheld + row.withheldAmount);
+    totalPlatformFee = toMoney(totalPlatformFee + row.withheldPlatformFee);
+    const entry = (byReason[row.reason] ||= { count: 0, amount: 0 });
+    entry.count += 1;
+    entry.amount = toMoney(entry.amount + row.athleteAmount);
+  }
+
+  const transfers = await loadTransferMap("withheld", rows.map((row) => row.subscriptionId));
+  for (const row of rows) {
+    row.transfer = transfers.get(transferKey("withheld", row.subscriptionId, row.weekIndex)) || null;
+  }
+
+  const safePage = Math.max(Number.parseInt(page, 10) || 1, 1);
+  const safeLimit = Math.min(Math.max(Number.parseInt(limit, 10) || 20, 1), 100);
+
+  return {
+    summary: {
+      ...transferTotals(rows, (row) => row.athleteAmount),
+      totalWithheld,
+      totalPlatformFee,
+      totalAthleteAmount: toMoney(totalWithheld + totalPlatformFee),
+      count: rows.length,
+      byReason,
+    },
+    items: rows.slice((safePage - 1) * safeLimit, safePage * safeLimit),
+    pagination: {
+      page: safePage,
+      limit: safeLimit,
+      total: rows.length,
+      totalPages: Math.ceil(rows.length / safeLimit) || 1,
+    },
+  };
+};
+
+/** Subscriptions stopped by an admin and what each athlete is owed back. */
+export const listStoppedSubscriptions = async ({
+  coachId,
+  from,
+  to,
+  page = 1,
+  limit = 20,
+} = {}) => {
+  const stopDate = { $ne: null };
+  if (from) stopDate.$gte = resetTime(new Date(from));
+  if (to) stopDate.$lte = resetTime(new Date(to));
+  const query = { deletedAt: null, "metadata.stop.stopDate": stopDate };
+  if (coachId) query.coachId = coachId;
+
+  const subscriptions = await Subscription.find(query).sort({ "metadata.stop.stopDate": -1, _id: 1 }).lean();
+  const userIds = subscriptions.flatMap((s) => [s.coachId, s.athleteId]);
+  const users = userIds.length
+    ? await User.find({ _id: { $in: userIds } }).select("firstName lastName email phoneNumber").lean()
+    : [];
+  const userMap = new Map(users.map((user) => [user._id.toString(), user]));
+  const person = (id) => {
+    const user = userMap.get(id.toString());
+    return {
+      id,
+      name: formatAthleteName(user),
+      email: user?.email || null,
+      phoneNumber: user?.phoneNumber || null,
+    };
+  };
+
+  const transfers = await loadTransferMap("stop", subscriptions.map((s) => s._id));
+  let totalRefund = 0;
+  let fromCoachShare = 0;
+  let fromPlatformFee = 0;
+  const rows = subscriptions.map((subscription) => {
+    const stop = buildStopInfo(subscription);
+    const { amount, platformFee, coachNetAmount } = resolveSubscriptionAmounts(subscription);
+    totalRefund = toMoney(totalRefund + stop.refundAmount);
+    fromCoachShare = toMoney(fromCoachShare + stop.refundCoachShare);
+    fromPlatformFee = toMoney(fromPlatformFee + stop.refundPlatformFee);
+    return {
+      subscriptionId: subscription._id,
+      subscriptionPlan: subscription.subscriptionPlan,
+      startDate: resetTime(subscription.startDate),
+      endDate: resetTime(subscription.endDate),
+      amount,
+      platformFee,
+      coachNetAmount,
+      athlete: person(subscription.athleteId),
+      coach: person(subscription.coachId),
+      ...stop,
+      transfer: transfers.get(transferKey("stop", subscription._id)) || null,
+    };
+  });
+
+  const safePage = Math.max(Number.parseInt(page, 10) || 1, 1);
+  const safeLimit = Math.min(Math.max(Number.parseInt(limit, 10) || 20, 1), 100);
+
+  return {
+    summary: {
+      ...transferTotals(rows, (row) => row.refundAmount),
+      totalRefund,
+      fromCoachShare,
+      fromPlatformFee,
+      count: rows.length,
+    },
+    items: rows.slice((safePage - 1) * safeLimit, safePage * safeLimit),
+    pagination: {
+      page: safePage,
+      limit: safeLimit,
+      total: rows.length,
+      totalPages: Math.ceil(rows.length / safeLimit) || 1,
+    },
+  };
+};
+
+const transferError = (statusCode, message) => Object.assign(new Error(message), { statusCode });
+
+/**
+ * Record that an athlete received their money. The amount is computed here, never
+ * taken from the request. weekIndex is only for withheld weeks.
+ */
+export const markAthleteTransferred = async ({
+  type,
+  subscriptionId,
+  weekIndex,
+  reference,
+  adminId,
+}) => {
+  if (!["stop", "withheld"].includes(type)) throw transferError(400, "Invalid type");
+
+  const subscription = await Subscription.findOne({ _id: subscriptionId, deletedAt: null }).lean();
+  if (!subscription) throw transferError(404, "Subscription not found");
+
+  let due;
+  if (type === "stop") {
+    const stop = buildStopInfo(subscription);
+    if (!stop) throw transferError(400, "Subscription was not stopped");
+    due = { amount: stop.refundAmount, weekIndex: 0, weekEnd: null };
+  } else {
+    const rows = await collectWithheldRows({ coachId: subscription.coachId });
+    const row = rows.find((r) => r.id === `${subscription._id}:${Number(weekIndex)}`);
+    if (!row) throw transferError(404, "No withheld money for this week");
+    due = { amount: row.athleteAmount, weekIndex: row.weekIndex, weekEnd: row.weekEnd };
+  }
+
+  try {
+    return await AthleteTransfer.create({
+      type,
+      subscriptionId: subscription._id,
+      athleteId: subscription.athleteId,
+      coachId: subscription.coachId,
+      ...due,
+      reference: typeof reference === "string" ? reference.trim() || null : null,
+      transferredBy: adminId || null,
+    });
+  } catch (error) {
+    if (error?.code === 11000) throw transferError(409, "Already marked as transferred");
+    throw error;
+  }
 };

@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "promax-demo": {
+      "command": "node",
+      "args": ["demo/run.mjs", "mcp-server.mjs"]
+    }
+  }
+}

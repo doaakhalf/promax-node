@@ -8,6 +8,9 @@ import {
   listProcessedSubscriptionPayments,
   freezeSubscription,
   unfreezeSubscription,
+  previewStopSubscription,
+  stopSubscription,
+  listStopped,
 } from "../Controller/AdminSubscriptionController.js";
 
 const AdminSubscriptionsRouter = Router();
@@ -47,6 +50,25 @@ AdminSubscriptionsRouter.post(
   auth,
   checkRole("admin"),
   unfreezeSubscription
+);
+
+AdminSubscriptionsRouter.get(
+  "/subscriptions/stopped",
+  auth,
+  checkRole("admin"),
+  listStopped
+);
+AdminSubscriptionsRouter.get(
+  "/subscriptions/:subscriptionId/stop-preview",
+  auth,
+  checkRole("admin"),
+  previewStopSubscription
+);
+AdminSubscriptionsRouter.post(
+  "/subscriptions/:subscriptionId/stop",
+  auth,
+  checkRole("admin"),
+  stopSubscription
 );
 
 export default AdminSubscriptionsRouter;

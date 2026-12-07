@@ -6,9 +6,12 @@ import {
   listPayoutBatchMonths,
   listPayouts,
   listUpcomingPayouts,
+  listWithheldEarnings,
+  markAthleteTransferred,
   markPayoutPaid,
 } from "../services/earningsService.js";
 import { decimalToNumber } from "../utils/coachNetAmount.js";
+import { getFollowUpRuleConfig } from "../utils/followUp.js";
 import { formatPeriodLabel } from "../utils/payoutPeriods.js";
 import NotificationService from "../services/NotificationService.js";
 import User from "../Models/User.js";
@@ -32,6 +35,43 @@ export const adminGetPayoutBatch = async (req, res) => {
   } catch (error) {
     const status = error.statusCode || 500;
     return res.status(status).json({ success: false, message: error.message });
+  }
+};
+
+export const adminListWithheldEarnings = async (req, res) => {
+  try {
+    const result = await listWithheldEarnings({
+      coachId: req.query.coachId,
+      reason: req.query.reason,
+      from: req.query.from,
+      to: req.query.to,
+      page: req.query.page,
+      limit: req.query.limit,
+    });
+    return res.status(200).json({
+      success: true,
+      data: result.items,
+      summary: result.summary,
+      pagination: result.pagination,
+    });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+export const adminMarkAthleteTransferred = async (req, res) => {
+  try {
+    const { type, subscriptionId, weekIndex, reference } = req.body || {};
+    const transfer = await markAthleteTransferred({
+      type,
+      subscriptionId,
+      weekIndex,
+      reference,
+      adminId: req.userId,
+    });
+    return res.status(201).json({ success: true, data: transfer });
+  } catch (error) {
+    return res.status(error.statusCode || 500).json({ success: false, message: error.message });
   }
 };
 
@@ -123,6 +163,7 @@ export const adminGetCoachUpcomingPayout = async (req, res) => {
         },
         instapayLink,
         walletNumber,
+        followUpBasePct: getFollowUpRuleConfig().basePct,
         ...details,
       },
     });

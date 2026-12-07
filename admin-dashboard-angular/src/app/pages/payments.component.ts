@@ -39,6 +39,7 @@ type CoachFinance = {
   totalCollected?: number;
   platformProfit?: number;
   coachShare?: number;
+  athleteShare?: number;
   paid?: number;
   owed?: number;
 };
@@ -46,6 +47,9 @@ type CoachFinance = {
 type FinanceSummary = {
   totalCollected?: number;
   platformProfit?: number;
+  athleteShare?: number;
+  paidToAthletes?: number;
+  owedToAthletes?: number;
   paidToCoaches?: number;
   owedToCoaches?: number;
   byCoach?: CoachFinance[];
@@ -81,7 +85,7 @@ type FinanceSummary = {
   `,
   template: `
     <h1>Subscription payments</h1>
-    <p class="muted">Athlete pays the total. Platform fee is ours. Coach net is paid later in payouts.</p>
+    <p class="muted">Athlete pays the total. Platform fee is ours. Coach net is paid later in payouts. Cancelled and withheld weeks go back to the athlete.</p>
     @if (financeError()) { <p class="err">{{ financeError() }}</p> }
     @if (pendingList.error()) { <p class="err">{{ pendingList.error() }}</p> }
     @if (msg()) { <p class="ok">{{ msg() }}</p> }
@@ -95,6 +99,11 @@ type FinanceSummary = {
         <div class="label">My profit (platform fee)</div>
         <div class="num sm">{{ money(finance()?.platformProfit) }}</div>
       </div>
+      <div class="card kpi owed">
+        <div class="label">Owed to athletes</div>
+        <div class="num sm">{{ money(finance()?.owedToAthletes) }}</div>
+        <div class="muted">already transferred {{ money(finance()?.paidToAthletes) }}</div>
+      </div>
       <div class="card kpi">
         <div class="label">Paid to coaches</div>
         <div class="num sm">{{ money(finance()?.paidToCoaches) }}</div>
@@ -106,7 +115,7 @@ type FinanceSummary = {
     </div>
 
     <h2>Per coach</h2>
-    <p class="muted">Collected from athletes, your platform fee, coach share, and what was already paid out.</p>
+    <p class="muted">Collected from athletes = your profit + coach share + athlete share. Paid and owed are out of the coach share.</p>
     <div class="card table-wrap">
       <table>
         <thead>
@@ -115,6 +124,7 @@ type FinanceSummary = {
             <th>Collected</th>
             <th>My profit</th>
             <th>Coach share</th>
+            <th>Athlete share</th>
             <th>Paid</th>
             <th>Owed</th>
           </tr>
@@ -134,17 +144,19 @@ type FinanceSummary = {
               <td>{{ money(c.totalCollected) }}</td>
               <td>{{ money(c.platformProfit) }}</td>
               <td>{{ money(c.coachShare) }}</td>
+              <td>{{ money(c.athleteShare) }}</td>
               <td>{{ money(c.paid) }}</td>
               <td>{{ money(c.owed) }}</td>
             </tr>
             @if (expandedCoachId() === c.coachId) {
               <tr class="expand-row">
-                <td colspan="6">
+                <td colspan="7">
                   <div class="expand-panel">
                     <dl class="money-split">
                       <div><dt>Collected</dt><dd>{{ money(c.totalCollected) }}</dd></div>
                       <div><dt>My profit</dt><dd>{{ money(c.platformProfit) }}</dd></div>
                       <div><dt>Coach share</dt><dd>{{ money(c.coachShare) }}</dd></div>
+                      <div><dt>Athlete share</dt><dd>{{ money(c.athleteShare) }}</dd></div>
                       <div><dt>Paid out</dt><dd>{{ money(c.paid) }}</dd></div>
                       <div><dt>Still owed</dt><dd>{{ money(c.owed) }}</dd></div>
                     </dl>

@@ -29,12 +29,18 @@ const lineItemSchema = new Schema(
     isEligible: { type: Boolean, default: false },
     ineligibleReason: {
       type: String,
-      enum: ["partial_week", "no_assignment", "pending_payment", "already_paid", null],
+      enum: ["partial_week", "no_assignment", "pending_payment", "already_paid", "subscription_stopped", null],
       default: null,
     },
     isPartialNew: { type: Boolean, default: false },
     assignedDaysCount: { type: Number, default: 0 },
     requiredDaysCount: { type: Number, default: 0 },
+    // Follow-up rule (only for subscriptions created after the rule start date)
+    followUpApplied: { type: Boolean, default: false },
+    followUpDaysCount: { type: Number, default: 0 },
+    payoutPercentage: { type: Number, default: 100 },
+    withheldAmount: { type: Schema.Types.Decimal128, default: 0 },
+    followUpFinal: { type: Boolean, default: true },
   },
   { _id: false, toJSON: { getters: true }, toObject: { getters: true } }
 );

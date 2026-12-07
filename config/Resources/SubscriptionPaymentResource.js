@@ -1,4 +1,5 @@
 import { resolveSubscriptionAmounts } from "../../utils/coachNetAmount.js";
+import { buildStopInfo } from "../../utils/subscriptionStop.js";
 
 class SubscriptionPaymentResource {
     constructor(payment) {
@@ -28,6 +29,9 @@ class SubscriptionPaymentResource {
                 this.startDate= payment.subscriptionId.startDate;
                 this.endDate= payment.subscriptionId.endDate;
                 this.renewalDate= payment.subscriptionId.renewalDate;
+                this.subscriptionStatus= payment.subscriptionId.status;
+                // Admin only: this resource is used by admin endpoints.
+                this.stop= buildStopInfo(payment.subscriptionId);
             
 
             // Coach details (if populated)

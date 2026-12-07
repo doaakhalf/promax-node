@@ -6,6 +6,7 @@ import { ApiService } from '../core/api.service';
 import { PagedList } from '../core/paged-list';
 import { ScrollSentinelComponent } from '../core/scroll-sentinel.component';
 import { money } from '../core/money';
+import { StopSubscriptionDialogComponent } from './stop-subscription-dialog.component';
 
 type Week = {
   weekNumber: number;
@@ -30,6 +31,13 @@ type FreezeInfo = {
   canUnfreeze?: boolean;
 };
 
+type StopInfo = {
+  stopDate?: string;
+  reason?: string | null;
+  refundAmount?: number;
+  isScheduled?: boolean;
+};
+
 type Trainee = {
   subscriptionId: string;
   athlete?: { id: string; name?: string; email?: string; trainingFrequency?: string };
@@ -43,6 +51,7 @@ type Trainee = {
     startDate?: string;
     endDate?: string;
     freeze?: FreezeInfo | null;
+    stop?: StopInfo | null;
   };
   workoutCalendar?: { hasCalendar?: boolean; currentWeek?: Week | null; weeks?: Week[] };
 };
@@ -72,7 +81,7 @@ const inclusiveDays = (start: string, end: string) => {
 
 @Component({
   selector: 'app-subscription-coach',
-  imports: [RouterLink, DatePipe, ScrollSentinelComponent],
+  imports: [RouterLink, DatePipe, ScrollSentinelComponent, StopSubscriptionDialogComponent],
   styles: `
     .week-row { display: flex; flex-wrap: wrap; gap: 0.4rem; }
     .week {
@@ -93,6 +102,16 @@ const inclusiveDays = (start: string, end: string) => {
       margin-top: 0.35rem;
       font-size: 0.75rem;
       color: var(--accent);
+    }
+    .stop-badge { margin-top: 0.35rem; font-size: 0.75rem; color: var(--danger); }
+    .stop-status {
+      display: inline-block;
+      border: 1px solid var(--warning);
+      border-radius: 999px;
+      padding: 0.1rem 0.55rem;
+      color: var(--warning);
+      font-weight: 600;
+      white-space: nowrap;
     }
     .actions-col { white-space: nowrap; }
     .actions-col .btn { margin: 0.15rem 0.15rem 0.15rem 0; }
@@ -156,7 +175,7 @@ const inclusiveDays = (start: string, end: string) => {
             <th>Current week</th>
             <th>Weeks assignment</th>
             <th>Program</th>
-            <th>Freeze</th>
+            <th>Actions</th>
           </tr>
         </thead>
         <tbody>
@@ -172,12 +191,23 @@ const inclusiveDays = (start: string, end: string) => {
                 <div class="muted">coach {{ money(t.subscription?.coachNetAmount) }}</div>
               </td>
               <td>
-                {{ t.subscription?.status }}
+                @if (t.subscription?.stop?.isScheduled) {
+                  <span class="stop-status">Active · stops {{ t.subscription?.stop?.stopDate | date:'MMM d' : 'UTC' }}</span>
+                } @else {
+                  {{ t.subscription?.status }}
+                }
                 <div class="muted">pay {{ t.subscription?.paymentStatus }}</div>
                 <div class="muted">
                   {{ t.subscription?.startDate | date:'mediumDate' }}
                   → {{ t.subscription?.endDate | date:'mediumDate' }}
                 </div>
+                @if (t.subscription?.stop; as stop) {
+                  <div class="stop-badge">
+                    @if (!stop.isScheduled) { Stopped {{ stop.stopDate | date:'mediumDate' : 'UTC' }} · }
+                    athlete {{ money(stop.refundAmount) }}
+                    <div class="muted">{{ stop.reason }}</div>
+                  </div>
+                }
                 @if (t.subscription?.freeze?.isActive) {
                   <div class="freeze-badge">
                     Frozen {{ t.subscription?.freeze?.days }}d
@@ -193,7 +223,7 @@ const inclusiveDays = (start: string, end: string) => {
                 @if (t.workoutCalendar?.currentWeek; as w) {
                   Week {{ w.weekNumber }}
                   <div class="muted">{{ w.assignedDays }}/{{ w.totalDays }} assigned</div>
-                  <div class="muted">{{ w.followUpDays ?? 0 }}/{{ w.totalDays }} messages</div>
+                  <div class="muted">{{ w.followUpDays ?? 0 }}/{{ w.totalDays }} follow-up days</div>
                 } @else {
                   <span class="muted">Not in a week window</span>
                 }
@@ -205,7 +235,7 @@ const inclusiveDays = (start: string, end: string) => {
                       <div class="week" [class.current]="w.isCurrent" [class.ok]="w.complete" [class.bad]="!w.complete">
                         W{{ w.weekNumber }} {{ w.assignedDays }}/{{ w.totalDays }}
                         @if (w.isCurrent) { · now }
-                        <div class="muted">{{ w.followUpDays ?? 0 }}/{{ w.totalDays }} messages</div>
+                        <div class="muted">{{ w.followUpDays ?? 0 }}/{{ w.totalDays }} follow-up days</div>
                         @if (w.startDate || w.endDate) {
                           <div class="week-dates">
                             {{ w.startDate | date:'MMM d' }} → {{ w.endDate | date:'MMM d, y' }}
@@ -246,7 +276,7 @@ const inclusiveDays = (start: string, end: string) => {
                     (click)="openFreeze(t)"
                   >Freeze</button>
                 }
-                @if (t.subscription?.freeze?.canUnfreeze) {
+                @if (t.subscription?.freeze?.canUnfreeze && !t.subscription?.stop) {
                   <button
                     class="btn sm ghost"
                     type="button"
@@ -254,7 +284,10 @@ const inclusiveDays = (start: string, end: string) => {
                     (click)="unfreeze(t)"
                   >Unfreeze</button>
                 }
-                @if (!canFreeze(t) && !t.subscription?.freeze?.canUnfreeze) {
+                @if (canStop(t)) {
+                  <button class="btn sm" type="button" (click)="openStop(t)">Stop</button>
+                }
+                @if (t.subscription?.status !== 'active' || t.subscription?.stop) {
                   <span class="muted">—</span>
                 }
               </td>
@@ -270,6 +303,15 @@ const inclusiveDays = (start: string, end: string) => {
     }
     @if (!list.hasMore() && list.items().length) { <p class="muted list-status">Showing all {{ list.total() }} trainees</p> }
     <app-scroll-sentinel [disabled]="list.loading() || !list.hasMore() || !!list.error()" (reached)="list.loadMore()" />
+
+    @if (stopTarget(); as target) {
+      <app-stop-subscription-dialog
+        [subscriptionId]="target.subscriptionId"
+        [athleteName]="target.athlete?.name"
+        (closed)="stopTarget.set(null)"
+        (stopped)="onStopped($event)"
+      />
+    }
 
     @if (freezeTarget(); as target) {
       <div class="backdrop" (click)="closeFreeze()">
@@ -323,6 +365,7 @@ export class SubscriptionCoachComponent implements OnInit {
   actionError = signal('');
   actingId = signal<string | null>(null);
   freezeTarget = signal<Trainee | null>(null);
+  stopTarget = signal<Trainee | null>(null);
   freezeStart = signal(toInputDate());
   freezeEnd = signal(toInputDate());
 
@@ -366,7 +409,23 @@ export class SubscriptionCoachComponent implements OnInit {
   }
 
   canFreeze(t: Trainee) {
-    return t.subscription?.status === 'active' && !t.subscription?.freeze?.isActive;
+    return this.canStop(t) && !t.subscription?.freeze?.isActive;
+  }
+
+  canStop(t: Trainee) {
+    return t.subscription?.status === 'active' && !t.subscription?.stop;
+  }
+
+  openStop(t: Trainee) {
+    this.actionError.set('');
+    this.msg.set('');
+    this.stopTarget.set(t);
+  }
+
+  onStopped(message: string) {
+    this.stopTarget.set(null);
+    this.msg.set(message);
+    this.list.reset();
   }
 
   openFreeze(t: Trainee) {

@@ -93,6 +93,20 @@ export const routes: Routes = [
           ),
       },
       {
+        path: 'withheld-earnings',
+        loadComponent: () =>
+          import('./pages/withheld-earnings.component').then(
+            (m) => m.WithheldEarningsComponent
+          ),
+      },
+      {
+        path: 'athlete-refunds',
+        loadComponent: () =>
+          import('./pages/stopped-subscriptions.component').then(
+            (m) => m.StoppedSubscriptionsComponent
+          ),
+      },
+      {
         path: 'audit-logs',
         loadComponent: () =>
           import('./pages/audit-logs.component').then((m) => m.AuditLogsComponent),

@@ -18,6 +18,8 @@ import {
   adminListPayoutBatchMonths,
   adminListPayouts,
   adminListUpcomingPayouts,
+  adminListWithheldEarnings,
+  adminMarkAthleteTransferred,
   adminMarkPayoutPaid,
 } from "../Controller/PayoutController.js";
 import { createUploader } from "../config/upload.js";
@@ -77,6 +79,8 @@ AdminRouter.put("/coach-intro-videos/:id/reject", auth, checkRole("admin"), reje
 AdminRouter.put("/coach-intro-videos/:id/request-changes", auth, checkRole("admin"), requestCoachIntroVideoChanges);
 
 
+AdminRouter.get("/payouts/withheld", auth, checkRole("admin"), adminListWithheldEarnings);
+AdminRouter.post("/athlete-transfers", auth, checkRole("admin"), adminMarkAthleteTransferred);
 AdminRouter.get("/payouts/upcoming", auth, checkRole("admin"), adminListUpcomingPayouts);
 AdminRouter.get("/payouts/upcoming/:coachId", auth, checkRole("admin"), adminGetCoachUpcomingPayout);
 AdminRouter.get("/payouts/batches/months", auth, checkRole("admin"), adminListPayoutBatchMonths);

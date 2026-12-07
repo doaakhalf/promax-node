@@ -27,6 +27,8 @@ import { AuthService } from '../core/auth.service';
           <a routerLink="/active-subscriptions" routerLinkActive="active">Active subscriptions</a>
           <a routerLink="/payouts" routerLinkActive="active">Payouts</a>
           <a routerLink="/payout-batches" routerLinkActive="active">Payout batches</a>
+          <a routerLink="/withheld-earnings" routerLinkActive="active">Withheld earnings</a>
+          <a routerLink="/athlete-refunds" routerLinkActive="active">Athlete refunds</a>
           <a routerLink="/audit-logs" routerLinkActive="active">Audit logs</a>
           <a routerLink="/settings" routerLinkActive="active">Settings</a>
           <a routerLink="/notifications" routerLinkActive="active">Notifications</a>
