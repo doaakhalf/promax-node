@@ -105,6 +105,39 @@ const CoachSchema = new Schema({
     type: Boolean,
     default: false
   },
+  // Online live (video) sessions
+  liveSessionsEnabled: {
+    type: Boolean,
+    default: false
+  },
+  // What the coach earns for one hour (platform markup is added on top).
+  liveHourlyPriceEgp: {
+    type: Number,
+    default: null,
+    min: 0
+  },
+  liveNotesAcceptedAt: {
+    type: Date,
+    default: null
+  },
+  // Lifetime counters, never reset by a subscription / pack.
+  liveCancelCount: {
+    type: Number,
+    default: 0
+  },
+  liveNoShowCount: {
+    type: Number,
+    default: 0
+  },
+  liveWarningCount: {
+    type: Number,
+    default: 0
+  },
+  // Admin or the cancellation cap can hide the coach from live listings.
+  liveSuspended: {
+    type: Boolean,
+    default: false
+  },
   ratingAverage: {
     type: Number,
     default: 0,

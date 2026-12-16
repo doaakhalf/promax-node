@@ -77,6 +77,11 @@ const subscriptionSchema = new Schema(
       default: null,
      
     },
+    // "Your plan ends soon" was sent (once).
+    renewalReminderSentAt: {
+      type: Date,
+      default: null,
+    },
     nutritionFile: {
       type: String,
       default: null,

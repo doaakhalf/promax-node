@@ -24,6 +24,7 @@ import { sendCoachActivationEmail } from "../utils/email.js";
 import NotificationService from "../services/NotificationService.js";
 import CoachProfileReviewService from "../services/CoachProfileReviewService.js";
 import CoachIntroVideoService from "../services/CoachIntroVideoService.js";
+import { getLiveSessionSettings } from "../Models/LiveSessionSettings.js";
 import CoachProfileReview from "../Models/CoachProfileReview.js";
 import {
   formatCoachSpecializations,
@@ -542,6 +543,14 @@ export const getCoachesWithSubscription = async (req, res, next) => {
     if (status) matchConditions["userId.status"] = status;
     if (gender) matchConditions["userId.gender"] = gender.toLowerCase();
     if (weeklySubscriptionEnabled !== null) matchConditions["weeklySubscriptionEnabled"] = weeklySubscriptionEnabled;
+    // Coaches offering online live sessions (hides suspended coaches)
+    const liveOnly = req.query?.liveSessionsEnabled === 'true';
+    if (liveOnly) {
+      matchConditions["liveSessionsEnabled"] = true;
+      matchConditions["liveSuspended"] = { $ne: true };
+    }
+    // In that list, coaches who cancelled / did not show up too often go to the bottom.
+    const liveStrikeLimit = liveOnly ? (await getLiveSessionSettings()).coachWarnAfterCancels : null;
 
     const coaches = await Coach.aggregate([
       // { $match: matchStage },
@@ -648,6 +657,20 @@ export const getCoachesWithSubscription = async (req, res, next) => {
 
       {
         $addFields: {
+          liveStrikeTier: liveStrikeLimit === null
+            ? 0
+            : {
+                $cond: [
+                  {
+                    $gte: [
+                      { $add: [{ $ifNull: ["$liveCancelCount", 0] }, { $ifNull: ["$liveNoShowCount", 0] }] },
+                      liveStrikeLimit
+                    ]
+                  },
+                  1,
+                  0
+                ]
+              },
           activityTier: {
             $switch: {
               branches: [
@@ -680,7 +703,7 @@ export const getCoachesWithSubscription = async (req, res, next) => {
           metadata: [{ $count: "total" }],
           data: [
             // `_id` tiebreaker keeps skip/limit stable when many coaches share tier+price
-            { $sort: { activityTier: 1, monthlyPriceEgp: 1, _id: 1 } },
+            { $sort: { liveStrikeTier: 1, activityTier: 1, monthlyPriceEgp: 1, _id: 1 } },
             { $skip: skip },
             { $limit: limit }
           ]
@@ -1279,6 +1302,14 @@ export const changeWeeklySubscription = async (req, res, next) => {
       return res.status(404).json({
         status: "error",
         message: "Coach not found",
+      });
+    }
+
+    if (weeklySubscriptionEnabled === true && coach.liveSessionsEnabled === true) {
+      return res.status(400).json({
+        status: "error",
+        code: "WEEKLY_NOT_ALLOWED_WITH_LIVE",
+        message: "Weekly subscription is not available while live sessions are enabled",
       });
     }
 

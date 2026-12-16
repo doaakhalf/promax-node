@@ -90,6 +90,25 @@ const coachPayoutSchema = new Schema(
     paymentProofImage: { type: String, default: null },
     notes: { type: String, default: null },
     lineItems: [lineItemSchema],
+    // Online live sessions the coach earned in this period (kept apart from the
+    // weekly subscription lineItems). `amount` already includes this total.
+    liveSessionsAmount: { type: Number, default: 0 },
+    liveSessionItems: {
+      type: [
+        new Schema(
+          {
+            sessionId: { type: Schema.Types.ObjectId, ref: "LiveSession", required: true },
+            athleteId: { type: Schema.Types.ObjectId, ref: "User", required: true },
+            startAt: { type: Date, required: true },
+            status: { type: String, default: null },
+            settlement: { type: String, default: null },
+            coachNetAmount: { type: Number, required: true },
+          },
+          { _id: false }
+        ),
+      ],
+      default: [],
+    },
     deletedAt: { type: Date, default: null },
   },
   {

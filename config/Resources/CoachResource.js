@@ -48,6 +48,8 @@ class CoachResource {
         this.walletNumber = coach.walletNumber;
         this.AcceptTermsAndConditions = coach.AcceptTermsAndConditions;
         this.weeklySubscriptionEnabled = coach.weeklySubscriptionEnabled === true;
+        this.liveSessionsEnabled = coach.liveSessionsEnabled === true && coach.liveSuspended !== true;
+        this.liveHourlyPriceEgp = coach.liveSessionsEnabled === true ? (coach.liveHourlyPriceEgp ?? null) : null;
 
         // Cleaning up complex types (Decimal/Dates)
         const registeredPrice = decimalToNumber(coach.monthlyPriceEgp);

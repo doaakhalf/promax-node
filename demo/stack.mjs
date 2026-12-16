@@ -219,6 +219,48 @@ export const advanceDays = async (days) => {
   };
 };
 
+/** Run the real daily cron once at the current demo time (renewal reminders + expiry). */
+export const runDailyCron = () => runInApp(["cron/expireSubscriptions.js"]);
+
+/** Set the demo clock to an exact moment (forward or back). No cron is run. */
+export const setDemoTime = (iso) => {
+  const target = Date.parse(iso);
+  if (Number.isNaN(target)) throw new Error(`Invalid time: ${iso}`);
+  const clock = readJson(CLOCK_FILE, { offsetMs: 0 });
+  fs.writeFileSync(CLOCK_FILE, JSON.stringify({ offsetMs: clock.offsetMs + (target - Date.now()) }));
+  return { demoTime: new Date().toISOString() };
+};
+
+/** Run the real live-session settlement cron once (finalize, reminders, pack expiry). */
+export const settleLiveSessions = () => {
+  const output = runInApp(["cron/settleLiveSessions.js"]);
+  const line = output.split("\n").find((l) => l.includes("[settleLiveSessions]")) || "";
+  const json = line.slice(line.indexOf("{"));
+  return json ? JSON.parse(json) : {};
+};
+
+/** Run the settlement cron N times at the same moment (race test). Returns each summary. */
+export const settleLiveSessionsConcurrently = (copies = 2) =>
+  Promise.all(
+    Array.from({ length: copies }, () =>
+      new Promise((resolve, reject) => {
+        const child = spawn(process.execPath, ["cron/settleLiveSessions.js"], {
+          cwd: APP_DIR,
+          env: appEnv(),
+          encoding: "utf8",
+        });
+        let out = "";
+        child.stdout.on("data", (d) => (out += d));
+        child.stderr.on("data", (d) => (out += d));
+        child.on("close", (code) => {
+          if (code !== 0) return reject(new Error(`settle cron failed:\n${out}`));
+          const line = out.split("\n").find((l) => l.includes("[settleLiveSessions]")) || "";
+          resolve(JSON.parse(line.slice(line.indexOf("{"))));
+        });
+      })
+    )
+  );
+
 if (process.argv[1] === path.join(DEMO_DIR, "stack.mjs")) {
   const command = process.argv[2];
   const commands = { start, stop, reset, status };

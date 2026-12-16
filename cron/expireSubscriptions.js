@@ -17,6 +17,7 @@ import "dotenv/config";
 import { connectToMongo, disconnectFromMongo } from "../db.js";
 import registerModels from "../registerModels.js";
 import { expireEndedSubscriptions } from "../services/subscriptionExpiryService.js";
+import { sendRenewalReminders } from "../services/renewalReminderService.js";
 import { deleteExpiredNotifications } from "../services/notificationCleanupService.js";
 
 const dryRun = process.argv.includes("--dry-run");
@@ -39,6 +40,8 @@ async function main() {
 
   registerModels();
   const failures = [
+    // First: a plan ending today is still reminded before it is expired.
+    await runStep("renewal reminders", () => sendRenewalReminders({ dryRun })),
     await runStep("expire subscriptions", () => expireEndedSubscriptions({ dryRun })),
     await runStep("cleanup notifications", () => deleteExpiredNotifications({ dryRun })),
   ].filter(Boolean);

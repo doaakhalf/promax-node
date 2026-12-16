@@ -81,6 +81,11 @@ export const routes: Routes = [
           ),
       },
       {
+        path: 'live-sessions',
+        loadComponent: () =>
+          import('./pages/live-sessions.component').then((m) => m.LiveSessionsComponent),
+      },
+      {
         path: 'payouts',
         loadComponent: () =>
           import('./pages/payouts.component').then((m) => m.PayoutsComponent),

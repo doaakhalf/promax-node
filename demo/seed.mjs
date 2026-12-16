@@ -78,6 +78,24 @@ await Coach.create({
   walletNumber: "01000000000",
 });
 
+// A second live coach who never cancelled; dearer on purpose (search order test).
+const coach2 = await createUser({ email: "coach2@demo.local", firstName: "Laila", lastName: "Coach" }, "coach");
+await Coach.create({
+  userId: coach2._id,
+  type: "gym",
+  sport: "Gym",
+  trainingExperience: "Demo",
+  yearOfExperience: 3,
+  motivation: "Demo",
+  headline: "Demo coach 2",
+  monthlyPriceEgp: 2000,
+  AcceptTermsAndConditions: true,
+  walletNumber: "01000000001",
+  liveSessionsEnabled: true,
+  liveHourlyPriceEgp: 500,
+  liveNotesAcceptedAt: new Date(),
+});
+
 const athletes = {};
 const names = { A: "Ahmed", B: "Bassem", C: "Chady", D: "Dina", E: "Eslam" };
 for (const [key, firstName] of Object.entries(names)) {
@@ -110,6 +128,7 @@ fs.writeFileSync(
     {
       admin: { id: admin._id.toString(), email: admin.email },
       coach: { id: coach._id.toString(), email: coach.email },
+      coach2: { id: coach2._id.toString(), email: coach2.email },
       athletes,
       exerciseId: exercise._id.toString(),
       tokens: {},

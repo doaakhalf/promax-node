@@ -18,6 +18,8 @@ import {
   packagePriceError,
   subscriptionPlanLabel,
 } from "../utils/coachNetAmount.js";
+import LiveSessionPackage from "../Models/LiveSessionPackage.js";
+import LiveSession from "../Models/LiveSession.js";
 import { softDeleteAthlete } from "../services/userDeletionService.js";
 import { displayName } from "../utils/displayName.js";
 import { COACH_INACTIVE_RESPONSE } from "../Middleware/inactiveAthleteAllowlist.js";
@@ -57,6 +59,12 @@ export const Subscribe = async (req, res) => {
     const coach = await Coach.findOne({ userId: coachId }).populate('userId').lean();
     if (!coach) {
       return res.status(404).json({ message: "Coach not found" });
+    }
+
+    if (plan === "weekly" && coach.liveSessionsEnabled === true) {
+      return res.status(400).json({
+        message: "This coach does not offer a weekly subscription",
+      });
     }
 
     if (plan === "weekly" && coach.weeklySubscriptionEnabled !== true) {
@@ -522,6 +530,42 @@ export const completeWorkout = async (req, res) => {
   }
 
 };
+/** Live-session wallet per coach: credits left + next upcoming session. */
+const getLivePackagesSummary = async (athleteId) => {
+  const packs = await LiveSessionPackage.find({
+    athleteId,
+    status: "active",
+    deletedAt: null,
+  })
+    .populate("coachId", "firstName lastName profileImage")
+    .lean();
+  if (!packs.length) return [];
+  const upcoming = await LiveSession.find({
+    packageId: { $in: packs.map((p) => p._id) },
+    status: "scheduled",
+    startAt: { $gt: new Date() },
+  })
+    .sort({ startAt: 1 })
+    .select("packageId startAt endAt")
+    .lean();
+  const nextByPack = new Map();
+  for (const s of upcoming) {
+    if (!nextByPack.has(String(s.packageId))) nextByPack.set(String(s.packageId), s);
+  }
+  return packs.map((p) => {
+    const next = nextByPack.get(String(p._id));
+    return {
+      packageId: p._id,
+      coachId: p.coachId?._id || p.coachId,
+      coachName: p.coachId ? displayName(p.coachId) : null,
+      sessions: p.sessions,
+      remaining: p.remaining,
+      bookableUntil: p.bookableUntil,
+      nextSession: next ? { id: next._id, startAt: next.startAt, endAt: next.endAt } : null,
+    };
+  });
+};
+
 export const getProfile = async (req, res) => {
   const athleteId = req.params.athleteId ? req.params.athleteId : req.userId;
   const athlete = await Athlete.findOne({ userId: athleteId })
@@ -539,11 +583,15 @@ export const getProfile = async (req, res) => {
   const targetId = athleteId?.toString?.() || String(athleteId);
   const isOwnProfile = viewerId === targetId;
   const isAdmin = req.user?.role_id?.name === "admin";
+  const data = new AthleteResource(athlete, { fullName: isOwnProfile || isAdmin });
+  if (isOwnProfile || isAdmin) {
+    data.livePackages = await getLivePackagesSummary(targetId);
+  }
   return res.status(200).json(
     {
       status: "success",
       message: "profile retrieved successfully",
-      data: new AthleteResource(athlete, { fullName: isOwnProfile || isAdmin })
+      data
     }
   )
 

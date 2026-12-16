@@ -53,6 +53,8 @@ class CoachResourceForAthelete {
         // this.platformFee = getPlatformFee(this.coachPrice);
         this.price = getAthletePrice(coachPrice);
         this.weeklySubscriptionEnabled = coach.weeklySubscriptionEnabled === true;
+        this.liveSessionsEnabled = coach.liveSessionsEnabled === true && coach.liveSuspended !== true;
+        this.liveHourlyPriceEgp = coach.liveSessionsEnabled === true ? (coach.liveHourlyPriceEgp ?? null) : null;
         this.weeklyPrice = getAthleteWeeklyPrice(coachPrice);
         this.weeklySubscriptionUsed = false;
         this.packages = Object.fromEntries(

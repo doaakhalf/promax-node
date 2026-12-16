@@ -18,6 +18,7 @@ import { initializeFirebase } from "./config/firebase.js";
 import { initializeSocket } from "./config/socket.js";
 import http from "http";
 import { resumePendingIntroVideoTranscodes } from "./services/introVideoTranscode.js";
+import { startLiveSessionScheduler } from "./services/liveSessionService.js";
 import { INTRO_VIDEO_DIR, INTRO_VIDEO_PUBLIC_PREFIX } from "./utils/coachIntroVideo.js";
 import { MAX_IMAGE_SIZE_MB } from "./utils/galleryConstants.js";
 import { getAllowedCorsOrigins, isAllowedCorsOrigin } from "./utils/corsOrigins.js";
@@ -162,6 +163,7 @@ async function start() {
     resumePendingIntroVideoTranscodes().catch((error) => {
       console.error("Intro video transcode resume failed:", error);
     });
+    startLiveSessionScheduler();
     console.log(`Server running on port ${PORT}`);
     if (hasAdminDashboard) {
       console.log("Admin dashboard served from /");

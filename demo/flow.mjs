@@ -235,3 +235,126 @@ export const lineItemRows = (lineItems) =>
     paid: item.isEligible ? item.allocatedAmount : 0,
     reason: item.ineligibleReason ?? "",
   }));
+
+/* ---------------------------- live (video) sessions ---------------------------- */
+
+const live = () => state().live || {};
+const saveLive = (patch) => save({ live: { ...live(), ...patch } });
+const asParty = (who) => (who === "coach" ? asCoach() : who === "admin" ? asAdmin() : tokenFor(athlete(who).email));
+
+export const liveEnableCoach = async (price = 400) =>
+  ok("PUT", "/api/live/coach/settings", {
+    token: await asCoach(),
+    body: { liveHourlyPriceEgp: price, acceptNotes: true, liveSessionsEnabled: true },
+  });
+
+export const liveSetSlots = async (slots) =>
+  ok("PUT", "/api/live/coach/availability", { token: await asCoach(), body: { slots } });
+
+export const liveCoachInfo = async (key) =>
+  ok("GET", `/api/live/coaches/${state().coach.id}`, { token: await tokenFor(athlete(key).email) });
+
+export const livePurchase = async (key, sessions = 8) => {
+  const form = new FormData();
+  form.set("sessions", String(sessions));
+  form.set("paymentMethod", "instapay");
+  form.set("paymentImage", new Blob([RECEIPT], { type: "image/png" }), "receipt.png");
+  const data = await ok("POST", `/api/live/packages/${state().coach.id}`, {
+    token: await tokenFor(athlete(key).email),
+    form,
+  });
+  saveLive({ packages: { ...(live().packages || {}), [key]: data.package.id } });
+  return data.package;
+};
+
+export const liveConfirmPackage = async (key, status = "active") =>
+  (await ok("PUT", `/api/admin/live/packages/${live().packages[key]}/confirm`, {
+    token: await asAdmin(),
+    body: { status },
+  })).package;
+
+export const liveMyPackages = async (key) =>
+  (await ok("GET", "/api/live/my-packages", { token: await tokenFor(athlete(key).email) })).packages;
+
+export const liveBook = async (key, slotId) =>
+  (await ok("POST", "/api/live/sessions", {
+    token: await tokenFor(athlete(key).email),
+    body: { packageId: live().packages[key], slotId },
+  })).session;
+
+/** who: "coach" | "admin" | athlete key */
+export const liveCancel = async (who, sessionId) =>
+  ok("POST", `/api/${who === "admin" ? "admin/live" : "live"}/sessions/${sessionId}/cancel`, {
+    token: await asParty(who),
+    body: {},
+  });
+
+export const liveJoin = async (who, sessionId) =>
+  ok("POST", `/api/live/sessions/${sessionId}/join`, { token: await asParty(who) });
+
+export const liveLeave = async (who, sessionId) =>
+  ok("POST", `/api/live/sessions/${sessionId}/leave`, { token: await asParty(who) });
+
+export const liveCaptureAttempt = async (who, sessionId, type = "screenshot") =>
+  ok("POST", `/api/live/sessions/${sessionId}/capture-attempt`, { token: await asParty(who), body: { type } });
+
+export const liveSessionsOf = async (who) =>
+  (await ok("GET", "/api/live/sessions", { token: await asParty(who) })).sessions;
+
+export const liveAdminSessions = async () =>
+  (await ok("GET", "/api/admin/live/sessions", { token: await asAdmin() })).sessions;
+
+export const liveRestoreCredit = async (sessionId) =>
+  ok("POST", `/api/admin/live/sessions/${sessionId}/restore-credit`, { token: await asAdmin() });
+
+/** Raw call, to assert on error answers (status + body). */
+export const liveRaw = async (method, route, who, body) =>
+  call(method, route, { token: await asParty(who), body });
+
+export const athleteProfile = async (key) =>
+  (await ok("GET", "/api/athlete/my-profile", { token: await tokenFor(athlete(key).email) })).data;
+
+export const coachLiveSettings = async () =>
+  ok("GET", "/api/live/coach/settings", { token: await asCoach() });
+
+export const liveSetWorkouts = async (sessionId, workoutIds, coachNotes) =>
+  ok("PUT", `/api/live/sessions/${sessionId}/workouts`, { token: await asCoach(), body: { workoutIds, coachNotes } });
+
+export const liveGetSession = async (who, sessionId) =>
+  ok("GET", `/api/live/sessions/${sessionId}`, { token: await asParty(who) });
+
+export const liveWorkoutId = () => state().workoutId;
+
+/** Book several slots in one request (all or nothing). */
+export const liveBookMany = async (key, slotIds) =>
+  (await ok("POST", "/api/live/sessions", {
+    token: await tokenFor(athlete(key).email),
+    body: { packageId: live().packages[key], slotIds },
+  })).sessions;
+
+export const athleteNotifications = async (key) =>
+  ok("GET", "/api/notifications?limit=100", { token: await tokenFor(athlete(key).email) });
+
+export const liveAdminCoaches = async () =>
+  (await ok("GET", "/api/admin/live/coaches", { token: await asAdmin() })).coaches;
+
+export const liveAdminCoachSlots = async () =>
+  (await ok("GET", `/api/admin/live/coaches/${state().coach.id}/availability`, { token: await asAdmin() })).slots;
+
+export const liveFreezePreview = async (key, startDate) =>
+  ok("GET", `/api/live/packages/${live().packages[key]}/freeze-preview?startDate=${startDate}`, {
+    token: await tokenFor(athlete(key).email),
+  });
+
+export const liveFreeze = async (key, startDate, acknowledgeSessions) =>
+  ok("POST", `/api/live/packages/${live().packages[key]}/freeze`, {
+    token: await tokenFor(athlete(key).email),
+    body: { startDate, acknowledgeSessions },
+  });
+
+/** Public coach search. `live` = only coaches who offer live sessions. */
+export const searchCoaches = async ({ live = false } = {}) =>
+  (await ok("GET", `/api/coaches${live ? "?liveSessionsEnabled=true" : ""}`, {})).coaches;
+
+export const adminNotifications = async () =>
+  ok("GET", "/api/notifications?limit=100", { token: await asAdmin() });

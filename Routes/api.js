@@ -15,6 +15,7 @@ import ChatRouter from "../Routes/Chat.js";
 import GalleryRouter from "../Routes/Gallery.js";
 import FeedbackRouter from "../Routes/Feedback.js";
 import NutritionRouter from "../Routes/Nutrition.js";
+import LiveRouter, { AdminLiveRouter } from "../Routes/LiveSession.js";
 
 
 
@@ -37,6 +38,10 @@ router.use("/password", PasswordResetRouter);
 
 // Protected routes (require authentication)
 router.use(auth);
+
+// live sessions
+router.use("/admin/live", AdminLiveRouter);
+router.use("/live", LiveRouter);
 
 //admin
 router.use("/admin", AdminRouter);

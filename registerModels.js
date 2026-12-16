@@ -32,6 +32,10 @@ import "./Models/FoodItem.js";
 import "./Models/MealTemplate.js";
 import "./Models/NutritionPlan.js";
 import "./Models/NutritionAssignment.js";
+import "./Models/LiveSessionSettings.js";
+import "./Models/CoachAvailabilitySlot.js";
+import "./Models/LiveSessionPackage.js";
+import "./Models/LiveSession.js";
 
 export default function registerModels() {
   return true;

@@ -76,6 +76,8 @@ type Payout = {
   paymentProofImage?: string | null;
   coachId?: ({ firstName?: string; lastName?: string; email?: string } & PayInfo) | string;
   lineItems?: HistoryLineItem[];
+  liveSessionsAmount?: number;
+  liveSessionItems?: { athleteName?: string; startAt?: string; status?: string; settlement?: string; coachNetAmount?: number }[];
 } & PayInfo;
 
 type PayoutItem = {
@@ -812,8 +814,31 @@ type CoachDetails = {
                               }
                             </tbody>
                           </table>
-                          @if (!(hd.lineItems || []).length) {
+                          @if (!(hd.lineItems || []).length && !(hd.liveSessionItems || []).length) {
                             <p class="muted pad">No line items on this payout.</p>
+                          }
+                          @if ((hd.liveSessionItems || []).length) {
+                            <h4 class="muted">Live sessions ({{ money(hd.liveSessionsAmount || 0) }})</h4>
+                            <table class="nested-table">
+                              <thead>
+                                <tr>
+                                  <th>Athlete</th>
+                                  <th>Session</th>
+                                  <th>Result</th>
+                                  <th>Coach net</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                @for (item of hd.liveSessionItems || []; track $index) {
+                                  <tr>
+                                    <td>{{ item.athleteName }}</td>
+                                    <td>{{ item.startAt | date: 'medium' }}</td>
+                                    <td>{{ item.status }}@if (item.settlement === 'split') { <span class="muted"> · late cancel (reduced share)</span> }</td>
+                                    <td class="amount-net">{{ money(item.coachNetAmount) }}</td>
+                                  </tr>
+                                }
+                              </tbody>
+                            </table>
                           }
                         </div>
                       }

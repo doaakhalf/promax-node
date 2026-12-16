@@ -3,6 +3,7 @@ import SubscriptionPayment from "../Models/SubscriptionPayment.js";
 import WorkoutCalendar from "../Models/WorkoutCalendar.js";
 import CoachPayout from "../Models/CoachPayout.js";
 import AthleteTransfer from "../Models/AthleteTransfer.js";
+import LiveSession from "../Models/LiveSession.js";
 import Coach from "../Models/Coach.js";
 import User from "../Models/User.js";
 import { compareDates, resetTime } from "../utils/resetTime.js";
@@ -530,6 +531,7 @@ const periodSummaryFields = (lineItems, amount) => {
 // block a later draft (for example mark-paid on an empty generated payout).
 const isEmptyPaidPayout = (payout) => {
   if (decimalToNumber(payout?.amount) > 0) return false;
+  if ((payout?.liveSessionsAmount || 0) > 0) return false;
   return !(payout?.lineItems || []).some(
     (item) => item.isEligible && decimalToNumber(item.allocatedAmount) > 0
   );
@@ -537,9 +539,39 @@ const isEmptyPaidPayout = (payout) => {
 
 const payoutHasPayableAmount = (payout) => {
   if (decimalToNumber(payout?.amount) <= 0) return false;
+  if ((payout?.liveSessionsAmount || 0) > 0) return true;
   return (payout?.lineItems || []).some(
     (item) => item.isEligible && decimalToNumber(item.allocatedAmount) > 0
   );
+};
+
+/**
+ * Live (video) sessions whose money belongs to the coach and that were not
+ * yet included in a PAID payout. Overdue ones are carried into this period.
+ */
+const computeLiveSessionItems = async (coachId, periodEnd) => {
+  const before = new Date(resetTime(periodEnd));
+  before.setUTCDate(before.getUTCDate() + 1);
+  const sessions = await LiveSession.find({
+    coachId,
+    settlement: { $in: ["to_coach", "split"] },
+    payoutId: null,
+    endAt: { $lt: before },
+  })
+    .select("athleteId startAt status settlement coachAmount coachNetPerSession")
+    .sort({ startAt: 1 })
+    .lean();
+  const items = sessions.map((s) => ({
+    sessionId: s._id,
+    athleteId: s.athleteId,
+    startAt: s.startAt,
+    status: s.status,
+    settlement: s.settlement,
+    // Old rows have no coachAmount: they were always the full coach share.
+    coachNetAmount: toMoney(s.coachAmount ?? s.coachNetPerSession ?? 0),
+  }));
+  const amount = toMoney(items.reduce((sum, i) => sum + i.coachNetAmount, 0));
+  return { items, amount };
 };
 
 export const computeCoachEarnings = async (
@@ -804,6 +836,13 @@ export const getPayoutDetails = async (coachId, payoutId) => {
     paymentProofImage: payout.paymentProofImage || null,
     ...periodSummaryFields(lineItems, amount),
     trainees,
+    liveSessionsAmount: payout.liveSessionsAmount || 0,
+    liveSessions: (payout.liveSessionItems || []).map((i) => ({
+      sessionId: i.sessionId,
+      startAt: i.startAt,
+      status: i.status,
+      coachNetAmount: i.coachNetAmount,
+    })),
   };
 };
 
@@ -833,7 +872,17 @@ const generatePayoutsInternal = async ({
   if (coachId) {
     coachIds = [coachId];
   } else {
-    coachIds = await Subscription.distinct("coachId", { deletedAt: null });
+    const [subCoaches, liveCoaches] = await Promise.all([
+      Subscription.distinct("coachId", { deletedAt: null }),
+      LiveSession.distinct("coachId", { settlement: { $in: ["to_coach", "split"] }, payoutId: null }),
+    ]);
+    const seen = new Set();
+    coachIds = [...subCoaches, ...liveCoaches].filter((cid) => {
+      const k = String(cid);
+      if (seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    });
   }
 
   const results = [];
@@ -887,16 +936,20 @@ const generatePayoutsInternal = async ({
 
     // Recompute from scratch. Pending rows are drafts only — weeks stay
     // visible in coach dashboard until this payout is marked paid.
-    const { amount, lineItems } = await computeCoachEarnings(
+    const { amount: subscriptionAmount, lineItems } = await computeCoachEarnings(
       id,
       period.periodStart,
       period.periodEnd,
       { carryOutstanding: true }
     );
+    const live = await computeLiveSessionItems(id, period.periodEnd);
+    const amount = toMoney(subscriptionAmount + live.amount);
 
     const payload = {
       coachId: id,
       amount,
+      liveSessionsAmount: live.amount,
+      liveSessionItems: live.items,
       currency: "EGP",
       periodStart: period.periodStart,
       periodEnd: period.periodEnd,
@@ -913,6 +966,8 @@ const generatePayoutsInternal = async ({
       } else {
         existing.amount = amount;
         existing.lineItems = lineItems;
+        existing.liveSessionsAmount = live.amount;
+        existing.liveSessionItems = live.items;
         existing.periodStart = period.periodStart;
         existing.periodEnd = period.periodEnd;
         existing.scheduledDate = period.scheduledDate || existing.scheduledDate;
@@ -1180,8 +1235,22 @@ export const getAdminPayoutDetails = async (payoutId) => {
     walletNumber: null,
   };
 
+  const liveItems = payout.liveSessionItems || [];
+  let liveSessionItems = liveItems;
+  if (liveItems.length) {
+    const athletes = await User.find({ _id: { $in: liveItems.map((i) => i.athleteId) } })
+      .select("firstName lastName")
+      .lean();
+    const nameById = new Map(athletes.map((u) => [String(u._id), displayName(u, { full: true })]));
+    liveSessionItems = liveItems.map((i) => ({
+      ...i,
+      athleteName: nameById.get(String(i.athleteId)) || "",
+    }));
+  }
+
   return {
     ...payout,
+    liveSessionItems,
     instapayLink: payment.instapayLink,
     walletNumber: payment.walletNumber,
     coachId:
@@ -1641,6 +1710,13 @@ export const markPayoutPaid = async (
   if (paymentProofImage) payout.paymentProofImage = paymentProofImage;
   payout.notes = notes || null;
   await payout.save();
+  const liveIds = (payout.liveSessionItems || []).map((i) => i.sessionId);
+  if (liveIds.length) {
+    await LiveSession.updateMany(
+      { _id: { $in: liveIds }, payoutId: null },
+      { $set: { payoutId: payout._id } }
+    );
+  }
   return { payout, newlyPaid: true };
 };
 

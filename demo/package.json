@@ -10,12 +10,18 @@
     "demo:package": "node run.mjs package-plan.test.mjs --keep",
     "test:stop": "node run.mjs stop-subscription.test.mjs",
     "demo:stop": "node run.mjs stop-subscription.test.mjs --keep",
+    "test:live": "node run.mjs live-session.test.mjs",
+    "demo:live": "node run.mjs live-session.test.mjs --keep",
     "reset": "node run.mjs stack.mjs reset",
     "start": "node run.mjs stack.mjs start",
     "stop": "node run.mjs stack.mjs stop",
     "status": "node run.mjs stack.mjs status",
     "mcp": "node run.mjs mcp-server.mjs",
-    "dashboard": "node dashboard.mjs"
+    "dashboard": "node dashboard.mjs",
+    "live-call:setup": "node run.mjs live-call-setup.mjs",
+    "live-call": "node --env-file=../.env live-call-server.mjs",
+    "live-call:add": "node run.mjs live-call-setup.mjs --add",
+    "live-call:now": "node run.mjs live-call-setup.mjs --add --now"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
