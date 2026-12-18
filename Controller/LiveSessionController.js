@@ -170,7 +170,10 @@ const buildCallReport = async (s) => {
     coach: party(
       s.coachJoinedAt,
       s.coachMinutes,
-      coachRequiredMinutes({ athleteMinutes: s.athleteMinutes }, settings),
+      coachRequiredMinutes(
+        { athleteMinutes: s.athleteMinutes, athleteJoined: Boolean(s.athleteJoinedAt) },
+        settings
+      ),
       s.coachCurrentJoinAt
     ),
     athlete: party(s.athleteJoinedAt, s.athleteMinutes, settings.completeMinutes, s.athleteCurrentJoinAt),

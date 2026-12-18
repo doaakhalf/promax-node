@@ -285,6 +285,18 @@ const SETTLEMENT_LABELS: Record<string, string> = {
                 </td>
                 <td>
                   coach {{ round(s.coachMinutes) }} · athlete {{ round(s.athleteMinutes) }}
+                  <div>
+                    <span class="chip" [class.ok]="s.coachJoinedAt" [class.warn]="!s.coachJoinedAt"
+                      title="Coach entered the call">
+                      Coach {{ s.coachJoinedAt ? 'entered ' + (s.coachJoinedAt | date: 'h:mm:ss a') : 'not entered' }}
+                    </span>
+                  </div>
+                  <div>
+                    <span class="chip" [class.ok]="s.athleteJoinedAt" [class.warn]="!s.athleteJoinedAt"
+                      title="Athlete entered the call">
+                      Athlete {{ s.athleteJoinedAt ? 'entered ' + (s.athleteJoinedAt | date: 'h:mm:ss a') : 'not entered' }}
+                    </span>
+                  </div>
                 </td>
                 <td>{{ s.settlement === 'to_coach' || s.settlement === 'split' ? money(s.coachAmount ?? s.coachNetPerSession) : '—' }}</td>
                 <td>

@@ -76,17 +76,22 @@ export const presenceMinutes = (stored, currentJoinAt, endAt, now) => {
 /**
  * Decide the final status + settlement of a finished session from presence.
  */
-export const coachRequiredMinutes = ({ athleteMinutes }, settings) =>
-  athleteMinutes > 0
+export const coachRequiredMinutes = ({ athleteMinutes, athleteJoined }, settings) =>
+  athleteJoined || athleteMinutes > 0
     ? settings.coachMinutesWhenAthleteJoined ?? settings.completeMinutes
     : settings.noShowMinutes;
 
-export const decideOutcome = ({ coachMinutes, athleteMinutes }, settings) => {
-  const athleteJoined = athleteMinutes > 0;
+// `athleteJoined` comes from the recorded join time, so entering the room
+// counts as "joined" even if the athlete stayed only a few seconds.
+export const decideOutcome = (
+  { coachMinutes, athleteMinutes, athleteJoined: athleteEntered = false },
+  settings
+) => {
+  const athleteJoined = athleteEntered || athleteMinutes > 0;
   const athleteCounted = athleteMinutes >= settings.completeMinutes;
   // Athlete came in: the coach must stay the full time. Athlete never came: the
   // coach only has to wait noShowMinutes.
-  const coachPresent = coachMinutes >= coachRequiredMinutes({ athleteMinutes }, settings);
+  const coachPresent = coachMinutes >= coachRequiredMinutes({ athleteMinutes, athleteJoined }, settings);
 
   if (coachPresent && athleteCounted) {
     return { status: "completed", settlement: "to_coach" };
@@ -783,7 +788,10 @@ export const finalizeSession = async (session, now = new Date(), settingsArg = n
     now
   );
 
-  const outcome = decideOutcome({ coachMinutes, athleteMinutes }, settings);
+  const outcome = decideOutcome(
+    { coachMinutes, athleteMinutes, athleteJoined: Boolean(session.athleteJoinedAt) },
+    settings
+  );
 
   session.coachMinutes = coachMinutes;
   session.athleteMinutes = athleteMinutes;
