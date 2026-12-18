@@ -3,7 +3,8 @@ import { StreamClient } from "@stream-io/node-sdk";
 
 /**
  * Video room helper. Provider is Stream Video when STREAM_API_KEY and
- * STREAM_API_SECRET are set, otherwise Jitsi (used by the offline demo).
+ * STREAM_API_SECRET are set. Jitsi is used only when ALLOW_JITSI_FALLBACK=true
+ * (the offline demo); otherwise joining fails until Stream is configured.
  * Only this file knows about the provider.
  *
  * Recording, broadcasting, transcription and screen sharing are always OFF.
@@ -42,6 +43,12 @@ export const buildJoinPayload = async ({ roomId, userId, displayName, isCoach, c
   const role = isCoach ? "coach" : "athlete";
 
   if (!useStream()) {
+    // Jitsi is only for the offline demo. Never serve it by accident in production.
+    if (process.env.ALLOW_JITSI_FALLBACK !== "true") {
+      throw new Error(
+        "Video provider is not configured: set STREAM_API_KEY and STREAM_API_SECRET"
+      );
+    }
     return {
       provider: "jitsi",
       serverUrl: jitsiUrl(),

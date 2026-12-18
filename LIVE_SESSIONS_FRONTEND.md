@@ -90,7 +90,7 @@ Not sent if the athlete already renewed (a newer pending/active plan with the sa
 The settlement (finalize finished sessions, reminders, pack expiry) runs **inside the API** every 5 minutes, so no extra Railway service is needed. It is safe with several instances: each session is claimed atomically. Env: `LIVE_SETTLE_ENABLED=false` turns it off, `LIVE_SETTLE_INTERVAL_MS` changes the interval. `npm run settle:live-sessions` still exists for a manual run (`-- --dry-run` only counts).
 Coach earnings from live sessions appear in the normal payouts (`liveSessionsAmount`, `liveSessionItems` on each payout, included in `amount`).
 The reminders run hourly inside the API and also in the existing daily cron (`npm run expire:subscriptions`); each plan is reminded only once.
-Env: `VIDEO_BASE_URL` (default `https://meet.jit.si`), `VIDEO_ROOM_PREFIX`, `ADMIN_USER_ID`.
+Env: `STREAM_API_KEY` + `STREAM_API_SECRET` (required for calls; without them `/join` fails), `VIDEO_ROOM_PREFIX`, `ADMIN_USER_ID`. Jitsi is disabled unless `ALLOW_JITSI_FALLBACK=true` (offline demo only).
 
 
 ## Join / Rejoin button

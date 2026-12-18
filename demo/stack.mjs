@@ -127,6 +127,7 @@ const prepareAppCopy = () => {
     BASE_URL: API_URL,
     FOLLOW_UP_RULE_START_DATE: "2020-01-01",
     FOLLOW_UP_BASE_PCT: 50,
+    ALLOW_JITSI_FALLBACK: "true", // demo has no Stream keys
     FIREBASE_SERVICE_ACCOUNT: "{}", // invalid on purpose: no push notifications
   };
   fs.writeFileSync(
