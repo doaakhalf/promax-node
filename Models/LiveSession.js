@@ -68,6 +68,10 @@ const liveSessionSchema = new Schema(
     // Set once a payout line item was produced for the coach share.
     payoutId: { type: Schema.Types.ObjectId, ref: "CoachPayout", default: null },
     reminderSentAt: { type: Date, default: null },
+    // "Starts in 10 minutes" reminder (separate from the 1-hour one).
+    startingReminderSentAt: { type: Date, default: null },
+    // Set once people still inside were told the call was ended at the session end.
+    autoEndedAt: { type: Date, default: null },
     settlingAt: { type: Date, default: null },
 
     // Exercises for this session. Each entry is a frozen copy of the coach's

@@ -8,7 +8,7 @@ import User from "../Models/User.js";
 import { displayName } from "../utils/displayName.js";
 import NotificationService from "./NotificationService.js";
 import { sendRenewalReminders } from "./renewalReminderService.js";
-import { createRoomId, buildJoinPayload } from "./videoRoomService.js";
+import { createRoomId, buildJoinPayload, endCall } from "./videoRoomService.js";
 
 const HOUR = 60 * 60 * 1000;
 const MINUTE = 60 * 1000;
@@ -32,6 +32,16 @@ const notify = async (payload) => {
 };
 
 const minutesBetween = (a, b) => Math.max(0, (b.getTime() - a.getTime()) / MINUTE);
+
+const STARTING_REMINDER_MINUTES = 10;
+
+const nameOf = async (id) => {
+  if (!id) return "";
+  const u = await User.findById(id).select("firstName lastName").lean();
+  return u ? displayName(u) : "";
+};
+
+const money = (v) => `${Math.round((v || 0) * 100) / 100} ج.م`;
 
 /* ------------------------------------------------------------------ */
 /* Pure rules                                                          */
@@ -242,6 +252,24 @@ const notifyCoachBooked = async ({ athleteId, sessions }) => {
       startAt: sorted[0].startAt,
     },
   });
+
+  // The admin is told about every booking too.
+  const coachName = await nameOf(sorted[0].coachId);
+  await notify({
+    recipientId: process.env.ADMIN_USER_ID,
+    senderId: athleteId,
+    type: "live_session_booked",
+    title: "حجز جلسة أونلاين",
+    message:
+      `الرياضي ${name} حجز ${sorted.length === 1 ? "جلسة" : `${sorted.length} جلسات`} أونلاين مع المدرب ${coachName}: ` +
+      sorted.map((x) => formatWhen(x.startAt)).join("، ") +
+      ".",
+    data: {
+      sessionIds: sorted.map((x) => x._id.toString()),
+      athleteId: String(athleteId),
+      coachId: String(sorted[0].coachId),
+    },
+  });
 };
 
 const formatTime = (date) =>
@@ -273,6 +301,61 @@ const notifySessionReminder = async (session) => {
     message: `عندك جلسة أونلاين مع المدرب ${coach ? displayName(coach) : ""} الساعة ${time}.`.replace("  ", " "),
     data,
   });
+};
+
+const minutesText = (n) => (n === 1 ? "دقيقة" : n === 2 ? "دقيقتين" : `${n} دقايق`);
+
+/** "Starts in a few minutes" (and the room is open) to BOTH sides. */
+const notifySessionStarting = async (session, settings, now) => {
+  const [coach, athlete] = await Promise.all([nameOf(session.coachId), nameOf(session.athleteId)]);
+  const minsLeft = Math.max(1, Math.ceil((session.startAt.getTime() - now.getTime()) / MINUTE));
+  const opensAt = new Date(session.startAt.getTime() - settings.joinOpensMinutesBefore * MINUTE);
+  const roomText =
+    now >= opensAt ? "الغرفة مفتوحة، تقدر تدخل الآن." : `الغرفة هتفتح الساعة ${formatTime(opensAt)}.`;
+  const title = `جلستك الأونلاين بعد ${minutesText(minsLeft)}`;
+  const time = formatTime(session.startAt);
+  const data = { sessionId: session._id.toString(), startAt: session.startAt };
+  await notify({
+    recipientId: session.coachId,
+    type: "live_session_starting",
+    title,
+    message: `جلستك مع الرياضي ${athlete} هتبدأ الساعة ${time}. ${roomText}`,
+    data,
+  });
+  await notify({
+    recipientId: session.athleteId,
+    type: "live_session_starting",
+    title,
+    message: `جلستك مع المدرب ${coach} هتبدأ الساعة ${time}. ${roomText}`,
+    data,
+  });
+};
+
+/**
+ * 10-minute reminder. Cheap query, so it also runs from the 30-second tick
+ * (the 5-minute settlement cycle alone would be too coarse). Claimed atomically
+ * so it goes out once even with several instances.
+ */
+export const sendStartingReminders = async ({ now = new Date(), dryRun = false } = {}) => {
+  const due = await LiveSession.find({
+    status: "scheduled",
+    startingReminderSentAt: null,
+    startAt: { $gt: now, $lte: new Date(now.getTime() + STARTING_REMINDER_MINUTES * MINUTE) },
+  }).select("_id");
+  if (dryRun || !due.length) return dryRun ? due.length : 0;
+  const settings = await getLiveSessionSettings();
+  let sent = 0;
+  for (const { _id } of due) {
+    const session = await LiveSession.findOneAndUpdate(
+      { _id, status: "scheduled", startingReminderSentAt: null },
+      { $set: { startingReminderSentAt: now } },
+      { new: true }
+    );
+    if (!session) continue;
+    await notifySessionStarting(session, settings, now);
+    sent += 1;
+  }
+  return sent;
 };
 
 /* ------------------------------------------------------------------ */
@@ -657,13 +740,25 @@ export const cancelSession = async ({ sessionId, userId, role, reason = null, no
     const days = settings.coachCancelExtensionDays;
     const pack = await extendPackage(session.packageId, days, now);
     const extended = !!pack;
+    const [coachName, athleteName] = await Promise.all([nameOf(session.coachId), nameOf(session.athleteId)]);
+    await notify({
+      recipientId: process.env.ADMIN_USER_ID,
+      senderId: userId,
+      type: "live_session_cancelled",
+      title: "مدرب ألغى جلسة أونلاين",
+      message:
+        `المدرب ${coachName} ألغى جلسة ${formatWhen(session.startAt)} مع الرياضي ${athleteName}.` +
+        (reason ? ` السبب: ${reason}` : ""),
+      data: { sessionId: session._id.toString(), cancelledBy: "coach", coachId: String(session.coachId) },
+    });
     await notify({
       recipientId: session.athleteId,
       senderId: userId,
       type: "live_session_cancelled",
       title: "المدرب ألغى جلستك الأونلاين",
       message:
-        `المدرب ألغى جلسة ${formatWhen(session.startAt)} وتمت إعادتها إلى رصيدك.` +
+        `المدرب ${coachName} ألغى جلسة ${formatWhen(session.startAt)} وتمت إعادتها إلى رصيدك.` +
+        (reason ? ` السبب: ${reason}.` : "") +
         (extended
           ? ` وتم تمديد باقتك ${daysText(days)} لتحجز بدلاً منها (حتى ${formatDay(pack.bookableUntil)}).`
           : ""),
@@ -678,14 +773,50 @@ export const cancelSession = async ({ sessionId, userId, role, reason = null, no
     return session;
   }
 
-  const otherParty = isAthlete ? session.coachId : session.athleteId;
+  const when = formatWhen(session.startAt);
+  const reasonText = reason ? ` السبب: ${reason}.` : "";
+  const data = {
+    sessionId: session._id.toString(),
+    settlement: session.settlement,
+    cancelledBy: isAdmin ? "admin" : "athlete",
+  };
+
+  if (isAthlete) {
+    // The coach must know WHO cancelled and what it means for his money.
+    const athleteName = await nameOf(session.athleteId);
+    const moneyText = {
+      to_athlete: "رجعت الجلسة لرصيد الرياضي وتم فتح الميعاد للحجز من جديد.",
+      split: `الإلغاء جه متأخر، فهتستحق ${money(session.coachAmount)} من الجلسة.`,
+      to_coach: `الإلغاء جه قبل الجلسة بوقت قصير، فهتستحق ${money(session.coachAmount)} كاملة.`,
+    }[session.settlement];
+    await notify({
+      recipientId: session.coachId,
+      senderId: userId,
+      type: "live_session_cancelled",
+      title: "الرياضي ألغى جلسة أونلاين",
+      message: `الرياضي ${athleteName} ألغى جلسة ${when}.${reasonText} ${moneyText || ""}`.trim(),
+      data,
+    });
+    return session;
+  }
+
+  // Cancelled by the admin: BOTH sides are told (before only the athlete was).
+  const [coachName, athleteName] = await Promise.all([nameOf(session.coachId), nameOf(session.athleteId)]);
   await notify({
-    recipientId: otherParty,
+    recipientId: session.athleteId,
     senderId: userId,
     type: "live_session_cancelled",
-    title: "تم إلغاء جلسة أونلاين",
-    message: "تم إلغاء الجلسة الأونلاين المحجوزة.",
-    data: { sessionId: session._id.toString(), settlement: session.settlement },
+    title: "الإدارة ألغت جلستك الأونلاين",
+    message: `الإدارة ألغت جلسة ${when} مع المدرب ${coachName}.${reasonText} تمت إعادة الجلسة إلى رصيدك.`,
+    data,
+  });
+  await notify({
+    recipientId: session.coachId,
+    senderId: userId,
+    type: "live_session_cancelled",
+    title: "الإدارة ألغت جلسة أونلاين",
+    message: `الإدارة ألغت جلسة ${when} مع الرياضي ${athleteName}.${reasonText}`,
+    data,
   });
 
   return session;
@@ -721,21 +852,35 @@ export const joinSession = async ({ sessionId, userId, displayName, now = new Da
   const firstField = party === "coach" ? "coachJoinedAt" : "athleteJoinedAt";
   const currentField = party === "coach" ? "coachCurrentJoinAt" : "athleteCurrentJoinAt";
   const firstJoin = !session[firstField];
+  const wasOut = !session[currentField];
   if (firstJoin) session[firstField] = now;
   if (!session[currentField]) session[currentField] = now;
   if (session.status === "scheduled") session.status = "in_progress";
   await session.save();
 
-  // Rejoining after a drop must not ping the other side again.
+  // First entry and a return after a drop each tell the other side (different text).
   const other = party === "coach" ? session.athleteId : session.coachId;
-  if (firstJoin) await notify({
-    recipientId: other,
-    senderId: userId,
-    type: "live_session_joined",
-    title: party === "coach" ? "المدرب دخل الجلسة" : "الرياضي دخل الجلسة",
-    message: "الطرف الآخر داخل الجلسة الآن.",
-    data: { sessionId: session._id.toString() },
-  });
+  const who = party === "coach" ? "المدرب" : "الرياضي";
+  const whoName = displayName ? `${who} ${displayName}` : who;
+  if (firstJoin) {
+    await notify({
+      recipientId: other,
+      senderId: userId,
+      type: "live_session_joined",
+      title: `${who} دخل الجلسة`,
+      message: `${whoName} دخل الجلسة الآن.`,
+      data: { sessionId: session._id.toString() },
+    });
+  } else if (wasOut) {
+    await notify({
+      recipientId: other,
+      senderId: userId,
+      type: "live_session_rejoined",
+      title: `${who} رجع للجلسة`,
+      message: `${whoName} رجع للجلسة بعد انقطاع.`,
+      data: { sessionId: session._id.toString() },
+    });
+  }
 
   return {
     session,
@@ -841,53 +986,110 @@ export const finalizeSession = async (session, now = new Date(), settingsArg = n
     extendedDays: extension ? settings.coachCancelExtensionDays : 0,
     bookableUntil: extension?.bookableUntil || null,
   };
-  if (session.status === "completed") {
+  // Each side gets its own text: who was missing, and what it means for the
+  // credit (athlete) or the money (coach). "Counted" always means the credit
+  // is used up; only no_show_coach gives it back.
+  const [coachName, athleteName] = await Promise.all([nameOf(session.coachId), nameOf(session.athleteId)]);
+  const when = formatWhen(session.startAt);
+  const earned = money(session.coachAmount);
+  const extText = extension
+    ? ` وتم تمديد باقتك ${daysText(settings.coachCancelExtensionDays)} لتحجز بدلاً منها (حتى ${formatDay(extension.bookableUntil)}).`
+    : "";
+  const texts = {
+    completed: {
+      athlete: ["انتهت الجلسة الأونلاين", `انتهت جلستك مع المدرب ${coachName} (${when}) وتم احتسابها من رصيدك.`],
+      coach: ["تم احتساب جلستك الأونلاين", `تم احتساب جلستك مع الرياضي ${athleteName} (${when}). مستحقك من الجلسة: ${earned}.`],
+    },
+    no_show_athlete: {
+      athlete: ["لم تحضر الجلسة", `لم تحضر جلستك مع المدرب ${coachName} (${when})، فتم احتسابها من رصيدك.`],
+      coach: ["الرياضي لم يحضر الجلسة", `الرياضي ${athleteName} لم يحضر جلسة ${when}، وتم احتسابها لك. مستحقك: ${earned}.`],
+    },
+    no_show_coach: {
+      athlete: ["المدرب لم يحضر الجلسة", `المدرب ${coachName} لم يحضر جلسة ${when}. تمت إعادة الجلسة إلى رصيدك.${extText}`],
+      coach: ["تم تسجيل غياب عليك", `لم تحضر جلسة ${when} مع الرياضي ${athleteName}، فتم تسجيل غياب عليك ولا مستحقات عن هذه الجلسة.`],
+    },
+    no_show_both: {
+      athlete: ["لم تُعقد الجلسة", `لم يحضر أي من الطرفين جلسة ${when}، وتم احتسابها من رصيدك.`],
+      coach: ["لم تُعقد الجلسة", `لم يحضر أي منكما جلسة ${when} مع الرياضي ${athleteName}، ولا مستحقات عن هذه الجلسة.`],
+    },
+  }[session.status];
+
+  if (texts) {
+    const type = session.status === "completed" ? "live_session_completed" : "live_session_no_show";
     await notify({
       recipientId: session.athleteId,
-      type: "live_session_completed",
-      title: "انتهت الجلسة الأونلاين",
-      message: "تم احتساب الجلسة.",
-      data,
-    });
-  } else {
-    const msgs = {
-      no_show_athlete: ["لم تحضر الجلسة", "تم احتساب الجلسة لأنك لم تحضر."],
-      no_show_coach: [
-        "المدرب لم يحضر الجلسة",
-        "تمت إعادة رصيد الجلسة إليك." +
-          (extension
-            ? ` وتم تمديد باقتك ${daysText(settings.coachCancelExtensionDays)} لتحجز بدلاً منها (حتى ${formatDay(extension.bookableUntil)}).`
-            : ""),
-      ],
-      no_show_both: ["لم تُعقد الجلسة", "لم يحضر أي من الطرفين."],
-    };
-    const [title, message] = msgs[session.status] || ["الجلسة", ""];
-    await notify({
-      recipientId: session.athleteId,
-      type: "live_session_no_show",
-      title,
-      message,
+      type,
+      title: texts.athlete[0],
+      message: texts.athlete[1],
       data,
     });
     await notify({
       recipientId: session.coachId,
-      type: "live_session_no_show",
-      title: "نتيجة الجلسة الأونلاين",
-      message: session.status === "no_show_coach" ? "تم تسجيل عدم حضور عليك." : "تم احتساب الجلسة.",
+      type,
+      title: texts.coach[0],
+      message: texts.coach[1],
       data,
+    });
+  }
+  if (session.status === "no_show_coach") {
+    await notify({
+      recipientId: process.env.ADMIN_USER_ID,
+      type: "live_session_no_show",
+      title: "مدرب غاب عن جلسة أونلاين",
+      message: `المدرب ${coachName} غاب عن جلسة ${when} مع الرياضي ${athleteName}.`,
+      data: { ...data, coachId: String(session.coachId) },
     });
   }
   return session;
 };
 
+/**
+ * Sessions whose time is over but may still have people inside the call:
+ * end the call for everyone. Idempotent, so it is safe to run often and from
+ * several instances.
+ */
+export const endOverdueCalls = async (now = new Date()) => {
+  const overdue = await LiveSession.find({
+    endAt: { $lte: now },
+    status: { $in: ["in_progress", "settling"] },
+  }).select("roomId coachId athleteId coachCurrentJoinAt athleteCurrentJoinAt autoEndedAt");
+  for (const s of overdue) {
+    // Whoever is still inside is told once that the call was ended.
+    const inside = [];
+    if (s.coachCurrentJoinAt) inside.push(s.coachId);
+    if (s.athleteCurrentJoinAt) inside.push(s.athleteId);
+    if (inside.length && !s.autoEndedAt) {
+      const claimed = await LiveSession.findOneAndUpdate(
+        { _id: s._id, autoEndedAt: null },
+        { $set: { autoEndedAt: now } }
+      );
+      if (claimed) {
+        for (const recipientId of inside) {
+          await notify({
+            recipientId,
+            type: "live_session_ended",
+            title: "انتهى وقت الجلسة",
+            message: "انتهى وقت جلستك الأونلاين وتم إنهاء المكالمة تلقائياً.",
+            data: { sessionId: s._id.toString() },
+          });
+        }
+      }
+    }
+    await endCall(s.roomId);
+  }
+  return overdue.length;
+};
+
 export const runSettlementCycle = async ({ now = new Date(), dryRun = false } = {}) => {
   const settings = await getLiveSessionSettings();
-  const summary = { finalized: 0, reminded: 0, packsExpired: 0 };
+  const summary = { finalized: 0, reminded: 0, starting: 0, packsExpired: 0 };
 
   // Each session is claimed atomically (status -> "settling"), so two runs at the
   // same time (several instances, cron + in-process) can never settle it twice.
   // A claim left behind by a crashed run is retried after STALE_CLAIM_MS.
   const staleBefore = new Date(now.getTime() - STALE_CLAIM_MS);
+  if (!dryRun) await endOverdueCalls(now);
+
   const candidates = await LiveSession.find({
     endAt: { $lte: now },
     $or: [
@@ -922,7 +1124,11 @@ export const runSettlementCycle = async ({ now = new Date(), dryRun = false } = 
   const soon = await LiveSession.find({
     status: "scheduled",
     reminderSentAt: null,
-    startAt: { $gt: now, $lte: new Date(now.getTime() + HOUR) },
+    // Inside the last 10 minutes the "starting" reminder replaces this one.
+    startAt: {
+      $gt: new Date(now.getTime() + STARTING_REMINDER_MINUTES * MINUTE),
+      $lte: new Date(now.getTime() + HOUR),
+    },
   }).select("_id");
   for (const { _id } of soon) {
     if (dryRun) {
@@ -938,6 +1144,9 @@ export const runSettlementCycle = async ({ now = new Date(), dryRun = false } = 
     await notifySessionReminder(session);
     summary.reminded += 1;
   }
+
+  // 10-minute "starting" reminder (also runs from the faster tick).
+  summary.starting = await sendStartingReminders({ now, dryRun });
 
   // Packs whose booking window ended.
   const expiredFilter = { status: "active", bookableUntil: { $lt: now } };
@@ -1043,7 +1252,7 @@ export const startLiveSessionScheduler = ({ intervalMs } = {}) => {
     cycleRunning = true;
     try {
       const summary = await runSettlementCycle();
-      if (summary.finalized || summary.reminded || summary.packsExpired) {
+      if (summary.finalized || summary.reminded || summary.starting || summary.packsExpired) {
         console.log("[liveSession] settlement", JSON.stringify(summary));
       }
     } catch (err) {
@@ -1054,6 +1263,22 @@ export const startLiveSessionScheduler = ({ intervalMs } = {}) => {
   };
   schedulerTimer = setInterval(tick, every);
   schedulerTimer.unref?.();
+  // Every 30s (cheap queries): kick people out right when the session time is
+  // over, and send the 10-minute "starting" reminder on time.
+  let endingCalls = false;
+  const endTick = async () => {
+    if (endingCalls) return;
+    endingCalls = true;
+    try {
+      await endOverdueCalls();
+      await sendStartingReminders();
+    } catch (err) {
+      console.error("[liveSession] fast tick failed", err?.message);
+    } finally {
+      endingCalls = false;
+    }
+  };
+  setInterval(endTick, Number(process.env.LIVE_END_CALL_INTERVAL_MS) || 30 * 1000).unref?.();
   // "Your plan ends in a week" reminders (subscriptions + live packages), hourly.
   const renewals = async () => {
     try {

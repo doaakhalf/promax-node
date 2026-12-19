@@ -74,6 +74,18 @@ export const buildJoinPayload = async ({ roomId, userId, displayName, isCoach, c
 
   const client = getStream();
   const uid = String(userId);
+
+  // The call must not outlive the session: cap it at the time left (+1 min).
+  const secondsLeft = endAt ? Math.floor((new Date(endAt).getTime() - Date.now()) / 1000) : null;
+  const callSettings = secondsLeft
+    ? {
+        ...SECURE_CALL_SETTINGS,
+        limits: {
+          ...SECURE_CALL_SETTINGS.limits,
+          max_duration_seconds: Math.max(60, Math.min(SECURE_CALL_SETTINGS.limits.max_duration_seconds, secondsLeft + 60)),
+        },
+      }
+    : SECURE_CALL_SETTINGS;
   const members = [coachId, athleteId].filter(Boolean).map((id) => ({ user_id: String(id), role: "call_member" }));
 
   await client.upsertUsers([{ id: uid, name: displayName || role, role: "user" }]);
@@ -82,7 +94,7 @@ export const buildJoinPayload = async ({ roomId, userId, displayName, isCoach, c
     data: {
       created_by_id: uid,
       members: members.filter((m) => m.user_id === uid),
-      settings_override: SECURE_CALL_SETTINGS,
+      settings_override: callSettings,
     },
   });
   // Only the two participants may ever be members of this call.
@@ -108,6 +120,20 @@ export const buildJoinPayload = async ({ roomId, userId, displayName, isCoach, c
     role,
     secureScreenRequired: true,
   };
+};
+
+/**
+ * Ends the call for everyone (kicks anyone still inside). Called once the
+ * session time is over. Best effort: a missing / already ended call is fine.
+ */
+export const endCall = async (roomId) => {
+  if (!useStream() || !roomId) return false;
+  try {
+    await getStream().video.call(CALL_TYPE, roomId).end();
+    return true;
+  } catch (err) {
+    return false;
+  }
 };
 
 // Stream stores times in nanoseconds; normalise to a Date (or null).
