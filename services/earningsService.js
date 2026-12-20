@@ -549,14 +549,23 @@ const payoutHasPayableAmount = (payout) => {
  * Live (video) sessions whose money belongs to the coach and that were not
  * yet included in a PAID payout. Overdue ones are carried into this period.
  */
-const computeLiveSessionItems = async (coachId, periodEnd) => {
-  const before = new Date(resetTime(periodEnd));
-  before.setUTCDate(before.getUTCDate() + 1);
+const dayAfter = (date) => {
+  const d = new Date(resetTime(date));
+  d.setUTCDate(d.getUTCDate() + 1);
+  return d;
+};
+
+// `after`: only sessions that ended at/after this date (used for the period
+// that FOLLOWS the next payout, so the same session is never shown twice).
+const computeLiveSessionItems = async (coachId, periodEnd, { after = null } = {}) => {
+  const before = dayAfter(periodEnd);
+  const endAt = { $lt: before };
+  if (after) endAt.$gte = after;
   const sessions = await LiveSession.find({
     coachId,
     settlement: { $in: ["to_coach", "split"] },
     payoutId: null,
-    endAt: { $lt: before },
+    endAt,
   })
     .select("athleteId startAt status settlement coachAmount coachNetPerSession")
     .sort({ startAt: 1 })
@@ -647,7 +656,7 @@ export const getDashboard = async (coachId, filter = "this_month", asOf = new Da
   const next = getNextTransferInfo(asOf);
   const following = getFollowingTransferInfo(asOf);
 
-  const [nextEarnings, followingEarnings, paidThisMonth] = await Promise.all([
+  const [nextSub, followingSub, nextLive, followingLive, paidThisMonth] = await Promise.all([
     computeCoachEarnings(coachId, next.periodStart, next.periodEnd, {
       asOf,
       carryOutstanding: true,
@@ -656,6 +665,9 @@ export const getDashboard = async (coachId, filter = "this_month", asOf = new Da
       asOf,
       carryOutstanding: false,
     }),
+    // Live (video) sessions: already settled ones that were not paid yet.
+    computeLiveSessionItems(coachId, next.periodEnd),
+    computeLiveSessionItems(coachId, following.periodEnd, { after: dayAfter(next.periodEnd) }),
     CoachPayout.find({
       coachId,
       status: "paid",
@@ -671,6 +683,16 @@ export const getDashboard = async (coachId, filter = "this_month", asOf = new Da
     paidThisMonth.reduce((sum, payout) => sum + decimalToNumber(payout.amount), 0)
   );
 
+  // Subscription weeks + live sessions, with the live part also shown on its own.
+  const nextEarnings = {
+    lineItems: nextSub.lineItems,
+    amount: toMoney(nextSub.amount + nextLive.amount),
+  };
+  const followingEarnings = {
+    lineItems: followingSub.lineItems,
+    amount: toMoney(followingSub.amount + followingLive.amount),
+  };
+
   return {
     filter,
     totalProfits: {
@@ -684,6 +706,9 @@ export const getDashboard = async (coachId, filter = "this_month", asOf = new Da
       periodStart: next.periodStart,
       periodEnd: next.periodEnd,
       periodLabel: formatPeriodLabel(next.periodStart, next.periodEnd),
+      subscriptionsAmount: toMoney(nextSub.amount),
+      liveSessionsAmount: nextLive.amount,
+      liveSessionsCount: nextLive.items.length,
       ...periodSummaryFields(nextEarnings.lineItems, nextEarnings.amount),
     },
     followingPeriod: {
@@ -692,6 +717,9 @@ export const getDashboard = async (coachId, filter = "this_month", asOf = new Da
       periodStart: following.periodStart,
       periodEnd: following.periodEnd,
       periodLabel: formatPeriodLabel(following.periodStart, following.periodEnd),
+      subscriptionsAmount: toMoney(followingSub.amount),
+      liveSessionsAmount: followingLive.amount,
+      liveSessionsCount: followingLive.items.length,
       ...periodSummaryFields(followingEarnings.lineItems, followingEarnings.amount),
     },
     transferSchedule: {
@@ -708,7 +736,9 @@ export const getNextPayoutDetails = async (coachId, { page = 1, limit = 20 } = {
     carryOutstanding: true,
   });
   const trainees = aggregateTraineesFromLineItems(lineItems, { eligibleOnly: false });
-  const totalAmount = sumEligibleAmount(lineItems);
+  const subscriptionsAmount = sumEligibleAmount(lineItems);
+  const live = await computeLiveSessionItems(coachId, next.periodEnd);
+  const totalAmount = toMoney(subscriptionsAmount + live.amount);
 
   const start = (page - 1) * limit;
   const items = trainees.slice(start, start + limit);
@@ -718,6 +748,14 @@ export const getNextPayoutDetails = async (coachId, { page = 1, limit = 20 } = {
     periodEnd: next.periodEnd,
     periodLabel: formatPeriodLabel(next.periodStart, next.periodEnd),
     totalAmount,
+    subscriptionsAmount: toMoney(subscriptionsAmount),
+    liveSessionsAmount: live.amount,
+    liveSessions: live.items.map((i) => ({
+      sessionId: i.sessionId,
+      startAt: i.startAt,
+      status: i.status,
+      coachNetAmount: i.coachNetAmount,
+    })),
     ...periodSummaryFields(lineItems, totalAmount),
     pagination: {
       page,
@@ -768,6 +806,10 @@ export const getPaymentHistory = async (coachId, { year, page = 1, limit = 12 } 
     const amount = decimalToNumber(payout.amount);
     const eligibleItems = (payout.lineItems || []).filter((item) => item.isEligible);
     const traineeIds = new Set(eligibleItems.map((item) => item.athleteId.toString()));
+    // Athletes of live sessions paid in this payout count as trainees too.
+    for (const item of payout.liveSessionItems || []) {
+      if (item.athleteId) traineeIds.add(item.athleteId.toString());
+    }
 
     entry.totalPaid = toMoney(entry.totalPaid + amount);
     entry.payoutCount += 1;
@@ -782,6 +824,8 @@ export const getPaymentHistory = async (coachId, { year, page = 1, limit = 12 } 
       periodEnd: payout.periodEnd,
       periodLabel: formatPeriodLabel(payout.periodStart, payout.periodEnd),
       traineeCount: traineeIds.size,
+      liveSessionsAmount: payout.liveSessionsAmount || 0,
+      liveSessionsCount: (payout.liveSessionItems || []).length,
       paymentReference: payout.paymentReference || null,
       paymentProofImage: payout.paymentProofImage || null,
     });
@@ -1011,9 +1055,35 @@ const listUpcomingPayoutsInternal = async ({
 } = {}) => {
   const next = getNextTransferInfo(asOf);
   const earningsOptions = { asOf, carryOutstanding: true };
-  const coachIds = await Subscription.distinct("coachId", {
+  const subscriptionCoachIds = await Subscription.distinct("coachId", {
     deletedAt: null,
     status: { $nin: ["rejected", "refunded", "cancelled"] },
+  });
+
+  // Live (video) sessions the coach earned and that were not paid yet. One query
+  // for all coaches. A coach with only live earnings must show up as well.
+  const liveSessions = await LiveSession.find({
+    settlement: { $in: ["to_coach", "split"] },
+    payoutId: null,
+    endAt: { $lt: dayAfter(next.periodEnd) },
+  })
+    .select("coachId athleteId coachAmount coachNetPerSession")
+    .lean();
+  const liveByCoach = new Map();
+  for (const s of liveSessions) {
+    const key = s.coachId.toString();
+    if (!liveByCoach.has(key)) liveByCoach.set(key, { amount: 0, count: 0, athletes: new Set() });
+    const entry = liveByCoach.get(key);
+    entry.amount += toMoney(s.coachAmount ?? s.coachNetPerSession ?? 0);
+    entry.count += 1;
+    entry.athletes.add(s.athleteId.toString());
+  }
+  const coachIdSeen = new Set();
+  const coachIds = [...subscriptionCoachIds, ...liveSessions.map((s) => s.coachId)].filter((id) => {
+    const k = id.toString();
+    if (coachIdSeen.has(k)) return false;
+    coachIdSeen.add(k);
+    return true;
   });
 
   const scheduled = resetTime(next.scheduledDate);
@@ -1073,7 +1143,10 @@ const listUpcomingPayoutsInternal = async ({
       next.periodEnd,
       earningsOptions
     );
-    const amount = sumEligibleAmount(lineItems);
+    const subscriptionsAmount = sumEligibleAmount(lineItems);
+    const liveInfo = liveByCoach.get(coachKey);
+    const liveSessionsAmount = liveInfo ? toMoney(liveInfo.amount) : 0;
+    const amount = toMoney(subscriptionsAmount + liveSessionsAmount);
 
     if (!includeZero && amount <= 0) continue;
     summaryCoachCount += 1;
@@ -1083,6 +1156,7 @@ const listUpcomingPayoutsInternal = async ({
 
     const eligible = lineItems.filter((item) => item.isEligible);
     const traineeIds = new Set(eligible.map((item) => item.athleteId.toString()));
+    for (const athleteId of liveInfo?.athletes || []) traineeIds.add(athleteId);
     const coach = coachMap.get(coachKey);
     const pending = pendingMap.get(coachKey);
     const draftAmount = pending ? decimalToNumber(pending.amount) : 0;
@@ -1115,6 +1189,9 @@ const listUpcomingPayoutsInternal = async ({
       periodLabel: formatPeriodLabel(next.periodStart, next.periodEnd),
       traineeCount: traineeIds.size,
       weeksCount: eligible.length,
+      subscriptionsAmount: toMoney(subscriptionsAmount),
+      liveSessionsAmount,
+      liveSessionsCount: liveInfo?.count || 0,
       pendingPayoutId: draftAmount > 0 ? pending._id : null,
       ...summary,
     });
@@ -1601,6 +1678,9 @@ export const getPayoutBatchByScheduledDate = async (
         periodLabel: live.periodLabel,
         eligibleWeeksCount: eligible,
         subscriptionCount: row.traineeCount || 0,
+        subscriptionsAmount: row.subscriptionsAmount ?? row.amount,
+        liveSessionsAmount: row.liveSessionsAmount || 0,
+        liveSessionsCount: row.liveSessionsCount || 0,
         instapayLink: row.instapayLink || null,
         walletNumber: row.walletNumber || null,
         livePreview: true,
