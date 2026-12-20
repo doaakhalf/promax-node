@@ -51,12 +51,25 @@ const handle = (fn) => async (req, res) => {
 
 const roleOf = (req) => req.user?.role_id?.name;
 
+// Some users were saved with a path built without a file ("images/users/undefined").
+// That is not an image: give the app null so it falls back to the initials.
+const cleanImage = (path) =>
+  typeof path === "string" && path && !/\/(undefined|null)$/.test(path) ? path : null;
+
+// { profileImage } only when the query loaded the field (never a bogus path).
+const imageOf = (user) =>
+  user && user.profileImage !== undefined ? { profileImage: cleanImage(user.profileImage) } : {};
+
 const toPackageDto = (pack, { full = false } = {}) => ({
   id: pack._id,
   coachId: pack.coachId?._id || pack.coachId,
   athleteId: pack.athleteId?._id || pack.athleteId,
-  coach: pack.coachId?.firstName ? { id: pack.coachId._id, name: displayName(pack.coachId, { full }) } : undefined,
-  athlete: pack.athleteId?.firstName ? { id: pack.athleteId._id, name: displayName(pack.athleteId, { full }) } : undefined,
+  coach: pack.coachId?.firstName
+    ? { id: pack.coachId._id, name: displayName(pack.coachId, { full }), ...imageOf(pack.coachId) }
+    : undefined,
+  athlete: pack.athleteId?.firstName
+    ? { id: pack.athleteId._id, name: displayName(pack.athleteId, { full }), ...imageOf(pack.athleteId) }
+    : undefined,
   sessions: pack.sessions,
   remaining: pack.remaining,
   amount: pack.amount,
@@ -80,23 +93,20 @@ const toPackageDto = (pack, { full = false } = {}) => ({
   createdAt: pack.createdAt,
 });
 
-// Some users were saved with a path built without a file ("images/users/undefined").
-// That is not an image: give the app null so it falls back to the initials.
-const cleanImage = (path) =>
-  typeof path === "string" && path && !/\/(undefined|null)$/.test(path) ? path : null;
-
 const toSessionDto = (s, extra = {}, { full = false } = {}) => ({
   id: s._id,
   packageId: s.packageId,
   coachId: s.coachId?._id || s.coachId,
   athleteId: s.athleteId?._id || s.athleteId,
-  coach: s.coachId?.firstName ? { id: s.coachId._id, name: displayName(s.coachId, { full }) } : undefined,
+  coach: s.coachId?.firstName
+    ? { id: s.coachId._id, name: displayName(s.coachId, { full }), ...imageOf(s.coachId) }
+    : undefined,
   athlete: s.athleteId?.firstName
     ? {
         id: s.athleteId._id,
         name: displayName(s.athleteId, { full }),
         // Only when the query loaded them (so the app can show the photo, not just initials).
-        ...(s.athleteId.profileImage !== undefined && { profileImage: cleanImage(s.athleteId.profileImage) }),
+        ...imageOf(s.athleteId),
         ...(s.athleteId.gender !== undefined && { gender: s.athleteId.gender || null }),
         ...(s.athleteId.dateOfBirth !== undefined && { dateOfBirth: s.athleteId.dateOfBirth || null }),
       }
