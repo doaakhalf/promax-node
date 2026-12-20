@@ -498,7 +498,25 @@ const summarizeLineItems = (lineItems = [], { amount = null } = {}) => {
   };
 };
 
+// Explains the follow-up part of a fully assigned week, e.g. "followed 1 of 3 days".
+const getFollowUpLabel = (item) => {
+  if (!item.followUpApplied || !item.isEligible) return null;
+  const required = item.requiredDaysCount ?? 0;
+  if (!(required > 0)) return null;
+  const done = Math.min(item.followUpDaysCount ?? 0, required);
+  const pct = item.payoutPercentage ?? 100;
+  const final = item.followUpFinal ?? true;
+  if (done >= required) {
+    return `تمت متابعة ${done} من ${required} أيام تمارين — استحقاق كامل للأسبوع`;
+  }
+  const dayWord = done === 0 ? "لم تتم متابعة أي يوم" : `تمت متابعة ${done} من ${required} أيام تمارين`;
+  return final
+    ? `${dayWord} — تم احتساب ${pct}% من مبلغ الأسبوع`
+    : `${dayWord} حتى الآن — يزيد المبلغ مع كل يوم متابعة (حاليًا ${pct}%)`;
+};
+
 const enrichWeekFromLineItem = (item) => ({
+  followUpLabel: getFollowUpLabel(item),
   weekIndex: item.weekIndex,
   billingWeekStart: item.billingWeekStart,
   billingWeekEnd: item.billingWeekEnd,

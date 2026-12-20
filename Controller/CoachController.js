@@ -197,7 +197,7 @@ export const adminViewAsCoach = async (req, res, next) => {
 
     const token = generateToken(
       { userId: coach._id, email: coach.email, impersonatedBy: req.userId, readOnly: true },
-      { expiresIn: "30m" }
+      { expiresIn: "10m" }
     );
 
     logEntityCreation({
@@ -216,7 +216,7 @@ export const adminViewAsCoach = async (req, res, next) => {
       data: {
         token,
         token_type: "Bearer",
-        expiresIn: 1800,
+        expiresIn: 600,
         readOnly: true,
         coach: {
           id: coach._id,
