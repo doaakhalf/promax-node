@@ -145,7 +145,7 @@ export const adminGetCoachUpcomingPayout = async (req, res) => {
 
     const page = parseInt(req.query.page, 10) || 1;
     const limit = parseInt(req.query.limit, 10) || 50;
-    const details = await getNextPayoutDetails(coachId, { page, limit });
+    const details = await getNextPayoutDetails(coachId, { page, limit, fullNames: true });
     const instapayLink = coachProfile?.instapayLink || null;
     const walletNumber = coachProfile?.walletNumber || null;
 

@@ -3,6 +3,7 @@ import { Component, inject, OnInit, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { ApiService } from '../core/api.service';
 import { money } from '../core/money';
+import { liveResult } from '../core/live-result';
 
 type BatchSummary = {
   transferDay: number;
@@ -36,6 +37,8 @@ type BatchCoach = {
   periodLabel?: string | null;
   eligibleWeeksCount?: number;
   subscriptionCount?: number;
+  liveSessionsAmount?: number;
+  liveSessionsCount?: number;
   livePreview?: boolean;
 };
 
@@ -383,7 +386,14 @@ type PayoutDetails = {
                                       <div class="muted" style="font-size:0.8rem">{{ row.coach?.email }}</div>
                                     }
                                   </td>
-                                  <td class="amount-net">{{ money(row.amount) }}</td>
+                                  <td class="amount-net">
+                                    {{ money(row.amount) }}
+                                    @if (row.liveSessionsAmount) {
+                                      <div class="muted" style="font-size: 0.8rem">
+                                        incl. live {{ money(row.liveSessionsAmount) }} · {{ row.liveSessionsCount ?? 0 }} session(s)
+                                      </div>
+                                    }
+                                  </td>
                                   <td>{{ row.eligibleWeeksCount ?? 0 }}</td>
                                   <td>{{ row.subscriptionCount ?? 0 }}</td>
                                   <td>
@@ -511,7 +521,7 @@ type PayoutDetails = {
                                                     <tr>
                                                       <td>{{ item.athleteName }}</td>
                                                       <td>{{ item.startAt | date: 'medium' }}</td>
-                                                      <td>{{ item.status }}@if (item.settlement === 'split') { <span class="muted"> · late cancel (reduced share)</span> }</td>
+                                                      <td>{{ liveResult(item.status, item.settlement) }}</td>
                                                       <td class="amount-net">{{ money(item.coachNetAmount) }}</td>
                                                     </tr>
                                                   }
@@ -562,6 +572,7 @@ export class PayoutBatchesComponent implements OnInit {
   batchError = signal('');
 
   selectedRowKey = signal<string | null>(null);
+  liveResult = liveResult;
   payoutDetails = signal<PayoutDetails | null>(null);
   detailsLoading = signal(false);
   detailsError = signal('');
@@ -785,6 +796,14 @@ export class PayoutBatchesComponent implements OnInit {
       .get<{
         data?: {
           totalAmount?: number;
+          liveSessionsAmount?: number;
+          liveSessions?: Array<{
+            athleteName?: string;
+            startAt?: string;
+            status?: string;
+            settlement?: string;
+            coachNetAmount?: number;
+          }>;
           items?: Array<{
             athleteName?: string;
             weeks?: Array<{
@@ -830,6 +849,8 @@ export class PayoutBatchesComponent implements OnInit {
             amount: r.data?.totalAmount ?? row.amount,
             status: row.status || 'pending',
             lineItems,
+            liveSessionsAmount: r.data?.liveSessionsAmount || 0,
+            liveSessionItems: r.data?.liveSessions || [],
           });
           this.detailsLoading.set(false);
         },

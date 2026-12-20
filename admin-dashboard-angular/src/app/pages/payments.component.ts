@@ -26,6 +26,20 @@ type Payment = {
   athlete?: { name?: string; email?: string };
 };
 
+// A live-session package request waiting for payment confirmation.
+type LivePackage = {
+  id: string;
+  sessions: number;
+  amount?: number;
+  creditApplied?: number;
+  pricePerSession?: number;
+  paymentMethod?: string;
+  transactionId?: string;
+  paymentImage?: string;
+  coach?: { name?: string };
+  athlete?: { name?: string };
+};
+
 type Pagination = {
   page: number;
   totalPages: number;
@@ -182,6 +196,29 @@ type FinanceSummary = {
 
     <h2>Pending approvals</h2>
     <div class="grid">
+      @for (l of livePending(); track l.id) {
+        <article class="card pad">
+          <div class="label">Live session · {{ l.sessions }} sessions</div>
+          <p>Athlete: {{ l.athlete?.name || '—' }}</p>
+          <p>Coach: {{ l.coach?.name || '—' }}</p>
+          <p>Method: {{ l.paymentMethod || '—' }}</p>
+          @if (l.transactionId) { <p>Transaction: {{ l.transactionId }}</p> }
+          <dl class="money-split">
+            <div><dt>Athlete pays</dt><dd>{{ money(l.amount) }}</dd></div>
+            @if (l.creditApplied) {
+              <div><dt>Credit applied</dt><dd>{{ money(l.creditApplied) }}</dd></div>
+            }
+            <div><dt>Per session</dt><dd>{{ money(l.pricePerSession) }}</dd></div>
+          </dl>
+          @if (img(l.paymentImage); as src) {
+            <a [href]="src" target="_blank"><img class="proof" [src]="src" alt="proof" loading="lazy" /></a>
+          }
+          <div class="actions">
+            <button class="btn sm" type="button" [disabled]="actingId() === l.id" (click)="actLive(l.id, 'active')">Approve</button>
+            <button class="btn sm ghost" type="button" [disabled]="actingId() === l.id" (click)="rejectLive(l.id)">Reject</button>
+          </div>
+        </article>
+      }
       @for (p of pendingList.items(); track p.id) {
         <article class="card pad">
           <div class="label">{{ p.subscriptionPlan }}</div>
@@ -204,7 +241,7 @@ type FinanceSummary = {
         </article>
       }
     </div>
-    @if (!pendingList.items().length && !pendingList.loading() && !pendingList.error()) { <p class="muted">No pending payments.</p> }
+    @if (!pendingList.items().length && !livePending().length && !pendingList.loading() && !pendingList.error()) { <p class="muted">No pending payments.</p> }
     @if (pendingList.loading()) { <p class="muted list-status">{{ pendingList.items().length ? 'Loading more…' : 'Loading…' }}</p> }
     @if (pendingList.error() && pendingList.items().length) {
       <div class="list-status"><button class="btn sm ghost" type="button" (click)="pendingList.loadMore()">Retry</button></div>
@@ -299,6 +336,7 @@ export class PaymentsComponent implements OnInit {
   financeLoading = signal(false);
   expandedCoachId = signal<string | null>(null);
   readonly coachReveal = new RevealList<CoachFinance>(20);
+  livePending = signal<LivePackage[]>([]);
 
   readonly pendingList = new PagedList<Payment>(
     (page) =>
@@ -374,8 +412,40 @@ export class PaymentsComponent implements OnInit {
 
   load() {
     this.loadFinance();
+    this.loadLivePending();
     this.pendingList.reset();
     this.historyList.reset();
+  }
+
+  loadLivePending() {
+    this.api.get<{ packages?: LivePackage[] }>('/api/admin/live/packages?status=pending').subscribe({
+      next: (r) => this.livePending.set(r.packages || []),
+      error: (e) => this.pendingList.error.set(e.message),
+    });
+  }
+
+  rejectLive(id: string) {
+    const reason = prompt('Rejection reason (optional)') || undefined;
+    this.actLive(id, 'rejected', reason);
+  }
+
+  actLive(id: string, status: 'active' | 'rejected', rejectionReason?: string) {
+    if (this.actingId()) return;
+    this.msg.set('');
+    this.actingId.set(id);
+    this.api
+      .put(`/api/admin/live/packages/${id}/confirm`, { status, rejectionReason })
+      .subscribe({
+        next: () => {
+          this.actingId.set(null);
+          this.msg.set('Updated');
+          this.load();
+        },
+        error: (e) => {
+          this.actingId.set(null);
+          this.pendingList.error.set(e.message);
+        },
+      });
   }
 
   reject(id: string) {

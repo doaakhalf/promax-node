@@ -64,6 +64,8 @@ const toPackageDto = (pack, { full = false } = {}) => ({
   currency: pack.currency,
   paymentStatus: pack.paymentStatus,
   paymentImage: pack.paymentImage,
+  paymentMethod: pack.paymentMethod,
+  transactionId: pack.transactionId,
   status: pack.status,
   startDate: pack.startDate,
   bookableUntil: pack.bookableUntil,

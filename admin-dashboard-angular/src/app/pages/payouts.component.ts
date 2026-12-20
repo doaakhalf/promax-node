@@ -6,6 +6,7 @@ import { ApiService } from '../core/api.service';
 import { PagedList, RevealList } from '../core/paged-list';
 import { ScrollSentinelComponent } from '../core/scroll-sentinel.component';
 import { money } from '../core/money';
+import { liveResult } from '../core/live-result';
 
 type PayInfo = {
   instapayLink?: string | null;
@@ -39,7 +40,18 @@ type UpcomingRow = {
   eligibleWeeksCount?: number;
   ineligibleWeeksCount?: number;
   reasonCounts?: Record<string, number>;
+  subscriptionsAmount?: number;
+  liveSessionsAmount?: number;
+  liveSessionsCount?: number;
 } & PayInfo;
+
+type LiveSessionLine = {
+  athleteName?: string;
+  startAt?: string;
+  status?: string;
+  settlement?: string;
+  coachNetAmount?: number;
+};
 
 type Upcoming = {
   scheduledDate?: string;
@@ -106,6 +118,9 @@ type CoachDetails = {
   ineligibleWeeksCount?: number;
   items?: PayoutItem[];
   followUpBasePct?: number;
+  subscriptionsAmount?: number;
+  liveSessionsAmount?: number;
+  liveSessions?: LiveSessionLine[];
 } & PayInfo;
 
 @Component({
@@ -504,6 +519,11 @@ type CoachDetails = {
                 </td>
                 <td>
                   <span class="amount-net" [class.zero]="toNum(p.amount) <= 0">{{ money(p.amount) }}</span>
+                  @if (p.liveSessionsAmount) {
+                    <div class="muted" style="font-size: 0.8rem">
+                      incl. live {{ money(p.liveSessionsAmount) }} · {{ p.liveSessionsCount }} session(s)
+                    </div>
+                  }
                 </td>
                 <td>
                   @if (toNum(p.amount) <= 0 && (p.message || p.primaryReason)) {
@@ -621,8 +641,36 @@ type CoachDetails = {
                               }
                             </tbody>
                           </table>
-                          @if (!(d.items || []).length) {
+                          @if (!(d.items || []).length && !(d.liveSessions || []).length) {
                             <p class="muted pad">No breakdown items.</p>
+                          }
+                          @if ((d.liveSessions || []).length) {
+                            <h4 class="muted">
+                              Live sessions ({{ money(d.liveSessionsAmount || 0) }})
+                              @if (d.subscriptionsAmount !== undefined) {
+                                · Subscriptions ({{ money(d.subscriptionsAmount) }})
+                              }
+                            </h4>
+                            <table class="nested-table">
+                              <thead>
+                                <tr>
+                                  <th>Athlete</th>
+                                  <th>Session</th>
+                                  <th>Result</th>
+                                  <th>Coach net</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                @for (item of d.liveSessions || []; track $index) {
+                                  <tr>
+                                    <td>{{ item.athleteName }}</td>
+                                    <td>{{ item.startAt | date: 'medium' }}</td>
+                                    <td>{{ liveResult(item.status, item.settlement) }}</td>
+                                    <td class="amount-net">{{ money(item.coachNetAmount) }}</td>
+                                  </tr>
+                                }
+                              </tbody>
+                            </table>
                           }
                         </div>
                       } @else {
@@ -697,6 +745,11 @@ type CoachDetails = {
                 </td>
                 <td>
                   <span class="amount-net" [class.zero]="toNum(p.amount) <= 0">{{ money(p.amount) }}</span>
+                  @if (p.liveSessionsAmount) {
+                    <div class="muted" style="font-size: 0.8rem">
+                      incl. live {{ money(p.liveSessionsAmount) }} · {{ (p.liveSessionItems || []).length }} session(s)
+                    </div>
+                  }
                 </td>
                 <td>
                   <span class="status-chip" [attr.data-status]="p.status || ''">{{ p.status || '—' }}</span>
@@ -833,7 +886,7 @@ type CoachDetails = {
                                   <tr>
                                     <td>{{ item.athleteName }}</td>
                                     <td>{{ item.startAt | date: 'medium' }}</td>
-                                    <td>{{ item.status }}@if (item.settlement === 'split') { <span class="muted"> · late cancel (reduced share)</span> }</td>
+                                    <td>{{ liveResult(item.status, item.settlement) }}</td>
                                     <td class="amount-net">{{ money(item.coachNetAmount) }}</td>
                                   </tr>
                                 }
@@ -894,6 +947,7 @@ export class PayoutsComponent implements OnDestroy, OnInit {
         ),
     (p) => p._id
   );
+  liveResult = liveResult;
   details = signal<CoachDetails | null>(null);
   historyDetails = signal<Payout | null>(null);
   selectedCoachId = signal<string | null>(null);

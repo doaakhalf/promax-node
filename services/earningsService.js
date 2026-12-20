@@ -583,6 +583,29 @@ const computeLiveSessionItems = async (coachId, periodEnd, { after = null } = {}
   return { items, amount };
 };
 
+/**
+ * Live-session items as shown to the coach / admin: who the athlete was, when,
+ * what the result was and what the coach earned. `full` = full athlete names
+ * (admin); the coach sees the usual short form.
+ */
+const describeLiveItems = async (items = [], { full = false } = {}) => {
+  if (!items.length) return [];
+  const ids = [...new Set(items.map((i) => String(i.athleteId)))];
+  const users = await User.find({ _id: { $in: ids } })
+    .select("firstName lastName")
+    .lean();
+  const nameById = new Map(users.map((u) => [String(u._id), displayName(u, { full })]));
+  return items.map((i) => ({
+    sessionId: i.sessionId,
+    athleteId: i.athleteId,
+    athleteName: nameById.get(String(i.athleteId)) || "",
+    startAt: i.startAt,
+    status: i.status,
+    settlement: i.settlement,
+    coachNetAmount: i.coachNetAmount,
+  }));
+};
+
 export const computeCoachEarnings = async (
   coachId,
   periodStart,
@@ -729,7 +752,11 @@ export const getDashboard = async (coachId, filter = "this_month", asOf = new Da
   };
 };
 
-export const getNextPayoutDetails = async (coachId, { page = 1, limit = 20 } = {}, asOf = new Date()) => {
+export const getNextPayoutDetails = async (
+  coachId,
+  { page = 1, limit = 20, fullNames = false } = {},
+  asOf = new Date()
+) => {
   const next = getNextTransferInfo(asOf);
   const lineItems = await computeLineItemsForCoach(coachId, next.periodStart, next.periodEnd, {
     asOf,
@@ -750,12 +777,7 @@ export const getNextPayoutDetails = async (coachId, { page = 1, limit = 20 } = {
     totalAmount,
     subscriptionsAmount: toMoney(subscriptionsAmount),
     liveSessionsAmount: live.amount,
-    liveSessions: live.items.map((i) => ({
-      sessionId: i.sessionId,
-      startAt: i.startAt,
-      status: i.status,
-      coachNetAmount: i.coachNetAmount,
-    })),
+    liveSessions: await describeLiveItems(live.items, { full: fullNames }),
     ...periodSummaryFields(lineItems, totalAmount),
     pagination: {
       page,
@@ -881,12 +903,7 @@ export const getPayoutDetails = async (coachId, payoutId) => {
     ...periodSummaryFields(lineItems, amount),
     trainees,
     liveSessionsAmount: payout.liveSessionsAmount || 0,
-    liveSessions: (payout.liveSessionItems || []).map((i) => ({
-      sessionId: i.sessionId,
-      startAt: i.startAt,
-      status: i.status,
-      coachNetAmount: i.coachNetAmount,
-    })),
+    liveSessions: await describeLiveItems(payout.liveSessionItems || []),
   };
 };
 
@@ -1567,7 +1584,7 @@ export const getPayoutBatchByScheduledDate = async (
     ...batchStatusQuery(status),
   })
     .select(
-      "coachId amount status paidAt paymentReference paymentProofImage periodStart periodEnd scheduledDate lineItems.subscriptionId lineItems.isEligible"
+      "coachId amount status paidAt paymentReference paymentProofImage periodStart periodEnd scheduledDate lineItems.subscriptionId lineItems.isEligible liveSessionsAmount liveSessionItems.sessionId"
     )
     .populate("coachId", "firstName lastName email")
     .sort({ amount: -1 })
@@ -1653,6 +1670,8 @@ export const getPayoutBatchByScheduledDate = async (
         periodLabel: formatPeriodLabel(row.periodStart, row.periodEnd),
         eligibleWeeksCount: summary.eligibleWeeksCount,
         subscriptionCount: summary.subscriptionCount,
+        liveSessionsAmount: row.liveSessionsAmount || 0,
+        liveSessionsCount: (row.liveSessionItems || []).length,
         instapayLink: payment.instapayLink,
         walletNumber: payment.walletNumber,
         livePreview: false,
@@ -1730,6 +1749,8 @@ export const getPayoutBatchByScheduledDate = async (
         periodLabel: formatPeriodLabel(payout.periodStart, payout.periodEnd),
         eligibleWeeksCount: summary.eligibleWeeksCount,
         subscriptionCount: summary.subscriptionCount,
+        liveSessionsAmount: payout.liveSessionsAmount || 0,
+        liveSessionsCount: (payout.liveSessionItems || []).length,
         instapayLink: payment.instapayLink,
         walletNumber: payment.walletNumber,
         livePreview: false,
