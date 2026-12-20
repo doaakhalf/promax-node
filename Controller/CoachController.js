@@ -1,4 +1,7 @@
 
+import mongoose from "mongoose";
+import { generateToken } from "../utils/jwt.js";
+import { logEntityCreation, extractIpAddress } from "../utils/auditLogger.js";
 import User from "../Models/User.js";
 import Role from "../Models/Role.js";
 import Coach from "../Models/Coach.js";
@@ -171,6 +174,61 @@ const checkWorkoutAssignmentStatus = async (
 ) => {
   const { calendar } = await fetchAthleteCalendarData(coachId, athleteId, status);
   return buildWorkoutAssignmentStatus(toPlainCalendar(calendar));
+};
+
+/**
+ * Admin: start a read-only "view as coach" session.
+ * Returns a short-lived access token for the coach (no refresh token).
+ * auth.js blocks every non-GET request made with this token.
+ */
+export const adminViewAsCoach = async (req, res, next) => {
+  try {
+    const { coachId } = req.params;
+    if (!mongoose.Types.ObjectId.isValid(coachId)) {
+      return res.status(400).json({ status: "error", message: "Invalid coach id" });
+    }
+
+    const coach = await User.findOne({ _id: coachId, deletedAt: null })
+      .populate("role_id")
+      .lean();
+    if (!coach || coach.role_id?.name !== "coach") {
+      return res.status(404).json({ status: "error", message: "Coach not found" });
+    }
+
+    const token = generateToken(
+      { userId: coach._id, email: coach.email, impersonatedBy: req.userId, readOnly: true },
+      { expiresIn: "30m" }
+    );
+
+    logEntityCreation({
+      userId: req.userId,
+      targetUserId: coach._id,
+      targetRole: "coach",
+      entityType: "coach",
+      entityId: coach._id,
+      fieldName: "view_as_session",
+      data: "admin started read-only view-as session",
+      ipAddress: extractIpAddress(req),
+    });
+
+    return res.status(200).json({
+      status: "success",
+      data: {
+        token,
+        token_type: "Bearer",
+        expiresIn: 1800,
+        readOnly: true,
+        coach: {
+          id: coach._id,
+          name: coach.name,
+          email: coach.email,
+          role: coach.role_id?.name,
+        },
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
 };
 
 export const getCoaches = async (req, res, next) => {

@@ -16,11 +16,11 @@ const REFRESH_TOKEN_EXPIRES_IN = process.env.REFRESH_TOKEN_EXPIRES_IN || "90d";
 /**
  * Generate access token (short-lived)
  */
-export function generateToken(payload) {
+export function generateToken(payload, options = {}) {
   return jwt.sign(
     { ...payload, type: "access" },
     requireSecret("JWT_SECRET"),
-    { expiresIn: ACCESS_TOKEN_EXPIRES_IN }
+    { expiresIn: options.expiresIn || ACCESS_TOKEN_EXPIRES_IN }
   );
 }
 

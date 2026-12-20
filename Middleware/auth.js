@@ -42,6 +42,35 @@ export default async function auth(req, res, next) {
       });
     }
 
+    // Admin "view as coach" session: read-only, no presence updates.
+    if (decoded.impersonatedBy) {
+      const admin = await User.findOne({
+        _id: decoded.impersonatedBy,
+        deletedAt: null,
+      }).populate("role_id").lean();
+
+      if (
+        !admin ||
+        admin.role_id?.name !== "admin" ||
+        !isAllowedAdminEmail(admin.email)
+      ) {
+        return res.status(401).json({ message: "Unauthorized" });
+      }
+
+      if (!["GET", "HEAD", "OPTIONS"].includes(req.method)) {
+        return res.status(403).json({
+          status: "error",
+          code: "VIEW_ONLY_MODE",
+          message: "View-only mode: changes are not allowed",
+        });
+      }
+
+      req.impersonatedBy = admin._id;
+      req.user = user;
+      req.userId = user._id;
+      return next();
+    }
+
     req.user = user;
     req.userId = user._id;
 

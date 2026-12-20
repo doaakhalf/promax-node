@@ -65,6 +65,10 @@ export const initializeSocket = (server) => {
 
     try {
       const decoded = jwt.verify(token, process.env.JWT_SECRET);
+      if (decoded.impersonatedBy) {
+        // View-as-coach sessions are read-only and must not appear online.
+        return next(new Error("Authentication error"));
+      }
       socket.userId = decoded.userId;
       socket.role = decoded.role;
       next();
