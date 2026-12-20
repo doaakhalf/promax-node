@@ -66,7 +66,7 @@ const remindSubscriptions = async (now, dryRun) => {
     const claimed = await Subscription.findOneAndUpdate(
       { _id: sub._id, renewalReminderSentAt: null },
       { $set: { renewalReminderSentAt: now } },
-      { new: true }
+      { returnDocument: "after" }
     );
     if (!claimed) continue;
 
@@ -129,7 +129,7 @@ const remindLivePackages = async (now, dryRun) => {
     const claimed = await LiveSessionPackage.findOneAndUpdate(
       { _id: pack._id, renewalReminderSentAt: null },
       { $set: { renewalReminderSentAt: now } },
-      { new: true }
+      { returnDocument: "after" }
     );
     if (!claimed) continue;
 

@@ -1,4 +1,5 @@
 import Coach from "../Models/Coach.js";
+import Athlete from "../Models/Athlete.js";
 import LiveSession from "../Models/LiveSession.js";
 import LiveSessionPackage from "../Models/LiveSessionPackage.js";
 import CoachAvailabilitySlot from "../Models/CoachAvailabilitySlot.js";
@@ -79,13 +80,27 @@ const toPackageDto = (pack, { full = false } = {}) => ({
   createdAt: pack.createdAt,
 });
 
+// Some users were saved with a path built without a file ("images/users/undefined").
+// That is not an image: give the app null so it falls back to the initials.
+const cleanImage = (path) =>
+  typeof path === "string" && path && !/\/(undefined|null)$/.test(path) ? path : null;
+
 const toSessionDto = (s, extra = {}, { full = false } = {}) => ({
   id: s._id,
   packageId: s.packageId,
   coachId: s.coachId?._id || s.coachId,
   athleteId: s.athleteId?._id || s.athleteId,
   coach: s.coachId?.firstName ? { id: s.coachId._id, name: displayName(s.coachId, { full }) } : undefined,
-  athlete: s.athleteId?.firstName ? { id: s.athleteId._id, name: displayName(s.athleteId, { full }) } : undefined,
+  athlete: s.athleteId?.firstName
+    ? {
+        id: s.athleteId._id,
+        name: displayName(s.athleteId, { full }),
+        // Only when the query loaded them (so the app can show the photo, not just initials).
+        ...(s.athleteId.profileImage !== undefined && { profileImage: cleanImage(s.athleteId.profileImage) }),
+        ...(s.athleteId.gender !== undefined && { gender: s.athleteId.gender || null }),
+        ...(s.athleteId.dateOfBirth !== undefined && { dateOfBirth: s.athleteId.dateOfBirth || null }),
+      }
+    : undefined,
   startAt: s.startAt,
   endAt: s.endAt,
   status: s.status,
@@ -368,9 +383,11 @@ export const getCoachLiveInfo = handle(async (req, res) => {
   const settings = await getLiveSessionSettings();
   const now = new Date();
   const horizon = new Date(now.getTime() + settings.bookingHorizonDays * DAY);
+  const earliestStart = new Date(now.getTime() + settings.minBookingHoursBefore * 3600000);
 
   // ALL upcoming hours: open ones can be booked, the others say "booked".
-  const [allSlots, myPack] = await Promise.all([
+  // An open hour that starts too soon is not offered (it can no longer be booked).
+  const [allSlotsRaw, myPack] = await Promise.all([
     CoachAvailabilitySlot.find({
       coachId: coachUserId,
       startAt: { $gt: now, $lte: horizon },
@@ -387,6 +404,8 @@ export const getCoachLiveInfo = handle(async (req, res) => {
         }).lean()
       : null,
   ]);
+
+  const allSlots = allSlotsRaw.filter((x) => x.status !== "open" || x.startAt >= earliestStart);
 
   // Which booked hours are mine (other athletes are never named).
   const mine = req.userId
@@ -424,6 +443,7 @@ export const getCoachLiveInfo = handle(async (req, res) => {
       refundWindowHours: settings.refundWindowHours,
       coachShareWindowHours: settings.coachShareWindowHours,
       bookingHorizonDays: settings.bookingHorizonDays,
+      minBookingHoursBefore: settings.minBookingHoursBefore,
       packValidityDays: settings.packValidityDays,
     },
   });
@@ -624,10 +644,23 @@ export const listMySessions = handle(async (req, res) => {
   }
   const sessions = await LiveSession.find(filter)
     .populate("coachId", "firstName lastName profileImage")
-    .populate("athleteId", "firstName lastName profileImage")
+    .populate("athleteId", "firstName lastName profileImage gender")
     .sort({ startAt: req.query.upcoming === "true" ? 1 : -1 })
     .limit(100)
     .lean();
+
+  // dateOfBirth lives on the Athlete profile: one query for the whole list.
+  const athleteUserIds = [...new Set(sessions.map((s) => String(s.athleteId?._id || s.athleteId)))];
+  const profiles = await Athlete.find({ userId: { $in: athleteUserIds } })
+    .select("userId dateOfBirth")
+    .lean();
+  const dobByUser = new Map(profiles.map((a) => [String(a.userId), a.dateOfBirth]));
+  for (const s of sessions) {
+    if (s.athleteId && typeof s.athleteId === "object") {
+      s.athleteId.dateOfBirth = dobByUser.get(String(s.athleteId._id)) ?? null;
+    }
+  }
+
   const settings = await getLiveSessionSettings();
   return res.json({ sessions: sessions.map((s) => toSessionDto(s, { join: joinInfo(s, settings, role) })) });
 });
@@ -792,6 +825,70 @@ export const adminListPackages = handle(async (req, res) => {
   return res.json({ packages: packs.map((p) => toPackageDto(p, { full: true })) });
 });
 
+const personDto = (u) =>
+  u && typeof u === "object" && u.firstName !== undefined
+    ? {
+        id: u._id,
+        name: displayName(u, { full: true }),
+        email: u.email || null,
+        phoneNumber: u.phoneNumber || null,
+        profileImage: u.profileImage || null,
+      }
+    : null;
+
+/**
+ * Live packages waiting for the admin's payment decision (pagination like the
+ * subscription payments list). Oldest first: the request waiting the longest
+ * is on top. Decide with PUT /packages/:id/confirm.
+ */
+export const adminListPendingPackages = handle(async (req, res) => {
+  const page = Math.max(parseInt(req.query.page, 10) || 1, 1);
+  const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 20, 1), 50);
+  const filter = { deletedAt: null, status: "pending" };
+
+  const [packs, total] = await Promise.all([
+    LiveSessionPackage.find(filter)
+      .populate("coachId", "firstName lastName email phoneNumber profileImage")
+      .populate("athleteId", "firstName lastName email phoneNumber profileImage")
+      .sort({ createdAt: 1 })
+      .skip((page - 1) * limit)
+      .limit(limit)
+      .lean(),
+    LiveSessionPackage.countDocuments(filter),
+  ]);
+
+  const data = packs.map((p) => ({
+    id: p._id,
+    type: "live_package",
+    status: p.status,
+    createdAt: p.createdAt,
+    sessions: p.sessions,
+    currency: p.currency || "EGP",
+    // What the athlete transfers now (price of the pack minus any credit).
+    amount: p.amount,
+    creditApplied: p.creditApplied || 0,
+    totalPrice: Math.round((p.amount + (p.creditApplied || 0)) * 100) / 100,
+    pricePerSession: p.pricePerSession,
+    // Split of the whole pack's price.
+    platformFee: p.platformFee,
+    coachNetAmount: p.coachNetAmount,
+    coachNetPerSession: p.coachNetPerSession,
+    isConversion: !!p.convertedFromPackageId,
+    convertedFromPackageId: p.convertedFromPackageId || null,
+    paymentMethod: p.paymentMethod,
+    transactionId: p.transactionId || null,
+    paymentImage: p.paymentImage || null,
+    coach: personDto(p.coachId),
+    athlete: personDto(p.athleteId),
+  }));
+
+  return res.json({
+    success: true,
+    data,
+    pagination: { page, limit, total, totalPages: Math.ceil(total / limit) },
+  });
+});
+
 export const adminConfirmPackage = handle(async (req, res) => {
   const { status, rejectionReason } = req.body;
   if (!["active", "rejected"].includes(status)) {
@@ -881,7 +978,7 @@ export const adminUpdateSettings = handle(async (req, res) => {
   ) {
     return res.status(422).json({ message: "coachShareWindowHours must be <= refundWindowHours" });
   }
-  await LiveSessionSettings.findOneAndUpdate({}, { $set: update }, { upsert: true, new: true });
+  await LiveSessionSettings.findOneAndUpdate({}, { $set: update }, { upsert: true, returnDocument: "after" });
   return res.json({ settings: await getLiveSessionSettings() });
 });
 
@@ -972,7 +1069,7 @@ export const adminSetCoachSuspended = handle(async (req, res) => {
   const coach = await Coach.findOneAndUpdate(
     { userId: req.params.coachId },
     { $set: { liveSuspended: suspended } },
-    { new: true }
+    { returnDocument: "after" }
   );
   if (!coach) return res.status(404).json({ message: "Coach not found" });
   return res.json({ message: "Updated", liveSuspended: coach.liveSuspended });

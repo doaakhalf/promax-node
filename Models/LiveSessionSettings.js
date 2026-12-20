@@ -5,6 +5,8 @@ export const LIVE_SESSION_DEFAULTS = {
   refundWindowHours: 12,
   coachShareWindowHours: 6,
   bookingHorizonDays: 14,
+  // The athlete can only book a session that starts at least this many hours from now.
+  minBookingHoursBefore: 3,
   packValidityDays: 30,
   // Coach waiting alone (athlete never came): this many minutes earns the session.
   noShowMinutes: 15,
@@ -40,6 +42,7 @@ const liveSessionSettingsSchema = new Schema(
     // Cancels inside this window, or no-show -> coach.
     coachShareWindowHours: n("coachShareWindowHours"),
     bookingHorizonDays: n("bookingHorizonDays", 1),
+    minBookingHoursBefore: n("minBookingHoursBefore", 0),
     packValidityDays: n("packValidityDays", 1),
     noShowMinutes: n("noShowMinutes", 1),
     coachMinutesWhenAthleteJoined: n("coachMinutesWhenAthleteJoined", 1),

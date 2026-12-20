@@ -21,6 +21,7 @@ import {
   setSessionWorkouts,
   getLiveSession,
   adminListPackages,
+  adminListPendingPackages,
   adminConfirmPackage,
   adminListSessions,
   adminRestoreCredit,
@@ -65,6 +66,7 @@ LiveRouter.post("/sessions/:id/capture-attempt", checkRole("coach", "athlete"), 
 export const AdminLiveRouter = Router();
 AdminLiveRouter.use(checkRole("admin"));
 AdminLiveRouter.get("/packages", adminListPackages);
+AdminLiveRouter.get("/packages/pending", adminListPendingPackages);
 AdminLiveRouter.put("/packages/:id/confirm", adminConfirmPackage);
 AdminLiveRouter.get("/sessions", adminListSessions);
 AdminLiveRouter.get("/sessions/:id", getLiveSession);

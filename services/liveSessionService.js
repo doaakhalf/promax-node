@@ -138,7 +138,7 @@ const consumeCredit = async (packageId, now) => {
       bookableUntil: { $gte: now },
     },
     { $inc: { remaining: -1 } },
-    { new: true }
+    { returnDocument: "after" }
   );
   return pack;
 };
@@ -152,7 +152,7 @@ const applyCoachStrike = async ({ coachId, kind, packageId, settings, session })
   const coach = await Coach.findOneAndUpdate(
     { userId: coachId },
     { $inc: { [field]: 1 } },
-    { new: true }
+    { returnDocument: "after" }
   );
   if (!coach) return;
 
@@ -162,7 +162,7 @@ const applyCoachStrike = async ({ coachId, kind, packageId, settings, session })
     const pack = await LiveSessionPackage.findByIdAndUpdate(
       packageId,
       { $inc: { coachCancelCount: 1 } },
-      { new: true }
+      { returnDocument: "after" }
     );
     packCancels = pack?.coachCancelCount || 0;
     packSessions = pack?.sessions || 8;
@@ -349,7 +349,7 @@ export const sendStartingReminders = async ({ now = new Date(), dryRun = false }
     const session = await LiveSession.findOneAndUpdate(
       { _id, status: "scheduled", startingReminderSentAt: null },
       { $set: { startingReminderSentAt: now } },
-      { new: true }
+      { returnDocument: "after" }
     );
     if (!session) continue;
     await notifySessionStarting(session, settings, now);
@@ -387,6 +387,16 @@ export const bookSession = async ({ athleteId, packageId, slotId, now = new Date
     });
   }
   const peek = await CoachAvailabilitySlot.findById(slotId).select("startAt").lean();
+  // Too close to the start: bookings must be made at least minBookingHoursBefore ahead.
+  const earliestStart = new Date(now.getTime() + settings.minBookingHoursBefore * HOUR);
+  if (peek && peek.startAt < earliestStart) {
+    throw new LiveSessionError(
+      400,
+      "BOOKING_TOO_LATE",
+      `Sessions must be booked at least ${settings.minBookingHoursBefore} hours before they start`,
+      { minBookingHoursBefore: settings.minBookingHoursBefore, earliestStart }
+    );
+  }
   const inFreeze = peek && (pack.freezes || []).find((f) => peek.startAt >= f.startAt && peek.startAt < f.endAt);
   if (inFreeze) {
     throw new LiveSessionError(400, "SLOT_IN_FREEZE", "This hour falls inside the freeze period", {
@@ -421,10 +431,10 @@ export const bookSession = async ({ athleteId, packageId, slotId, now = new Date
       _id: slotId,
       coachId: pack.coachId,
       status: "open",
-      startAt: { $gt: now, $lte: horizon },
+      startAt: { $gte: earliestStart, $lte: horizon },
     },
     { $set: { status: "booked" } },
-    { new: true }
+    { returnDocument: "after" }
   );
   if (!slot) {
     throw new LiveSessionError(409, "SLOT_UNAVAILABLE", "This time slot is not available");
@@ -599,7 +609,7 @@ export const freezePackage = async ({ athleteId, packageId, startDate, acknowled
           settledAt: now,
         },
       },
-      { new: true }
+      { returnDocument: "after" }
     );
     if (!claimed) continue;
     await returnCredit(claimed.packageId);
@@ -657,7 +667,7 @@ const extendPackage = async (packageId, days, now = new Date()) => {
         },
       },
     ],
-    { new: true, updatePipeline: true }
+    { returnDocument: "after", updatePipeline: true }
   );
 };
 
@@ -1109,7 +1119,7 @@ export const runSettlementCycle = async ({ now = new Date(), dryRun = false } = 
         settlingAt: candidate.settlingAt ?? null,
       },
       { $set: { status: "settling", settlingAt: now } },
-      { new: true }
+      { returnDocument: "after" }
     );
     if (!claimed) continue; // another run took it
     try {
@@ -1138,7 +1148,7 @@ export const runSettlementCycle = async ({ now = new Date(), dryRun = false } = 
     const session = await LiveSession.findOneAndUpdate(
       { _id, status: "scheduled", reminderSentAt: null },
       { $set: { reminderSentAt: now } },
-      { new: true }
+      { returnDocument: "after" }
     );
     if (!session) continue;
     await notifySessionReminder(session);
