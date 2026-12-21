@@ -187,8 +187,10 @@ const buildCallReport = async (s) => {
   });
   const attempts = (s.captureAttempts || []).map((a) => {
     const uid = String(a.userId);
-    const who = uid === String(s.coachId?._id || s.coachId) ? "coach" : "athlete";
-    return { who, at: a.at, type: a.type };
+    const isCoach = uid === String(s.coachId?._id || s.coachId);
+    const u = isCoach ? s.coachId : s.athleteId;
+    const name = [u?.firstName, u?.lastName].filter(Boolean).join(" ").trim() || null;
+    return { who: isCoach ? "coach" : "athlete", name, userId: uid, at: a.at, type: a.type };
   });
   return {
     roomId: s.roomId,

@@ -92,7 +92,7 @@ type CallReport = {
     endedAt: string | null;
     durationSeconds: number | null;
   } | null;
-  captureAttempts: { who: string; at: string; type: string }[];
+  captureAttempts: { who: string; name: string | null; userId: string; at: string; type: string }[];
   outcome: {
     status: string;
     text: string;
@@ -376,7 +376,7 @@ const SETTLEMENT_LABELS: Record<string, string> = {
                               <p class="muted">
                                 Screenshot / recording attempts:
                                 @for (a of r.captureAttempts; track $index) {
-                                  {{ a.who }} ({{ a.type }}, {{ a.at | date: 'h:mm:ss a' }})@if (!$last) {, }
+                                  <strong>{{ a.name || '—' }}</strong> ({{ a.who }}, {{ a.type }}, {{ a.at | date: 'h:mm:ss a' }})@if (!$last) {, }
                                 }
                               </p>
                             } @else {
