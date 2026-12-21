@@ -59,7 +59,8 @@ const notificationSchema = new Schema({
       "live_session_workouts",
       "live_credit_restored",
       "live_coach_warning",
-      "live_capture_attempt"
+      "live_capture_attempt",
+      "engagement_nudge"
     ],
     required: true
   },

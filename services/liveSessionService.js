@@ -8,6 +8,7 @@ import User from "../Models/User.js";
 import { displayName } from "../utils/displayName.js";
 import NotificationService from "./NotificationService.js";
 import { sendRenewalReminders } from "./renewalReminderService.js";
+import { sendEngagementNudges } from "./engagementNudgeService.js";
 import { createRoomId, buildJoinPayload, endCall } from "./videoRoomService.js";
 
 const HOUR = 60 * 60 * 1000;
@@ -1299,6 +1300,26 @@ export const startLiveSessionScheduler = ({ intervalMs } = {}) => {
   };
   setInterval(renewals, 60 * MINUTE).unref?.();
   setTimeout(renewals, 45 * 1000).unref?.();
+  // Daily motivational pushes for athletes without a subscription / not onboarded.
+  // Checked every 15 min; each athlete is sent once a day, at their own hour
+  // (the 20h de-dup inside the service makes repeated checks harmless).
+  // Disable with ENGAGEMENT_NUDGES_ENABLED=false.
+  if (process.env.ENGAGEMENT_NUDGES_ENABLED !== "false") {
+    let nudging = false;
+    const nudges = async () => {
+      if (nudging) return;
+      nudging = true;
+      try {
+        await sendEngagementNudges();
+      } catch (err) {
+        console.error("[engagementNudges] failed", err?.message);
+      } finally {
+        nudging = false;
+      }
+    };
+    setInterval(nudges, 15 * MINUTE).unref?.();
+    setTimeout(nudges, 60 * 1000).unref?.();
+  }
   setTimeout(tick, 15 * 1000).unref?.(); // catch up shortly after a restart
   return true;
 };
