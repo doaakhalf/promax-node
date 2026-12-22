@@ -42,7 +42,6 @@ const nameOf = async (id) => {
   return u ? displayName(u) : "";
 };
 
-const money = (v) => `${Math.round((v || 0) * 100) / 100} ج.م`;
 
 /* ------------------------------------------------------------------ */
 /* Pure rules                                                          */
@@ -179,19 +178,28 @@ const applyCoachStrike = async ({ coachId, kind, packageId, settings, session })
   if (shouldWarn) coach.liveWarningCount = (coach.liveWarningCount || 0) + 1;
 
   // Every time: tell the coach that this hurts his position, and where the limits are.
-  const what = kind === "cancel" ? "إلغاؤك لجلسة أونلاين" : "عدم حضورك لجلسة أونلاين";
+  // The wording names what he actually did (cancelled OR did not show up), never both.
+  const isCancel = kind === "cancel";
+  const what = isCancel ? "إلغاؤك لجلسة أونلاين" : "غيابك عن جلسة أونلاين";
+  const countText = isCancel
+    ? `إجمالي إلغاءاتك: ${coach.liveCancelCount || 0}.`
+    : `إجمالي غيابك: ${coach.liveNoShowCount || 0}.`;
+  const lessOf = isCancel ? "الأقل إلغاءً" : "الأقل غيابًا";
+  const noneOf = isCancel ? "اللي ما لغوش" : "اللي ما غابوش";
   const warnAfter = settings.coachWarnAfterCancels;
   const maxTotal = settings.maxCoachCancelsTotal;
   const message =
-    `${what} بيأثر على ترتيبك في نتائج البحث. إجمالي إلغاءاتك وغيابك: ${totalStrikes}. ` +
+    `${what} بيأثر على ترتيبك في نتائج البحث. ${countText} ` +
     (totalStrikes >= warnAfter
-      ? "وصلت للحد، فبتظهر بعد المدربين الأقل إلغاءً."
-      : `لو وصلت لـ ${warnAfter} هتظهر بعد المدربين اللي ما لغوش.`) +
+      ? `وصلت للحد، فبتظهر بعد المدربين ${lessOf}.`
+      : `لو وصلت لـ ${warnAfter} هتظهر بعد المدربين ${noneOf}.`) +
     (maxTotal > 0 ? ` ولو وصلت لـ ${maxTotal} هيتوقف ظهورك في الجلسات الأونلاين.` : "");
   await notify({
     recipientId: coachId,
     type: "live_coach_warning",
-    title: shouldWarn ? "تنبيه: إلغاءاتك بتأثر على ترتيبك" : "الإلغاء بيأثر على ترتيبك",
+    title: isCancel
+      ? shouldWarn ? "تنبيه: إلغاؤك للجلسات بيأثر على ترتيبك" : "الإلغاء بيأثر على ترتيبك"
+      : shouldWarn ? "تنبيه: غيابك عن الجلسات بيأثر على ترتيبك" : "الغياب بيأثر على ترتيبك",
     message,
     data: {
       sessionId: session?._id?.toString?.(),
@@ -797,8 +805,8 @@ export const cancelSession = async ({ sessionId, userId, role, reason = null, no
     const athleteName = await nameOf(session.athleteId);
     const moneyText = {
       to_athlete: "رجعت الجلسة لرصيد الرياضي وتم فتح الميعاد للحجز من جديد.",
-      split: `الإلغاء جه متأخر، فهتستحق ${money(session.coachAmount)} من الجلسة.`,
-      to_coach: `الإلغاء جه قبل الجلسة بوقت قصير، فهتستحق ${money(session.coachAmount)} كاملة.`,
+      split: `الإلغاء جه متأخر، فهتستحق جزء من مستحقات الجلسة.`,
+      to_coach: `الإلغاء جه قبل الجلسة بوقت قصير، فهتستحق مستحقات الجلسة كاملة.`,
     }[session.settlement];
     await notify({
       recipientId: session.coachId,
@@ -962,16 +970,6 @@ export const finalizeSession = async (session, now = new Date(), settingsArg = n
 
   if (outcome.settlement === "to_athlete") await returnCredit(session.packageId);
 
-  if (outcome.coachStrike) {
-    await applyCoachStrike({
-      coachId: session.coachId,
-      kind: "noshow",
-      packageId: session.packageId,
-      settings,
-      session,
-    });
-  }
-
   // Close the pack when every credit is used and nothing is pending.
   const pack = await LiveSessionPackage.findById(session.packageId);
   if (pack && pack.status === "active" && pack.remaining === 0) {
@@ -1002,18 +1000,17 @@ export const finalizeSession = async (session, now = new Date(), settingsArg = n
   // is used up; only no_show_coach gives it back.
   const [coachName, athleteName] = await Promise.all([nameOf(session.coachId), nameOf(session.athleteId)]);
   const when = formatWhen(session.startAt);
-  const earned = money(session.coachAmount);
   const extText = extension
     ? ` وتم تمديد باقتك ${daysText(settings.coachCancelExtensionDays)} لتحجز بدلاً منها (حتى ${formatDay(extension.bookableUntil)}).`
     : "";
   const texts = {
     completed: {
       athlete: ["انتهت الجلسة الأونلاين", `انتهت جلستك مع المدرب ${coachName} (${when}) وتم احتسابها من رصيدك.`],
-      coach: ["تم احتساب جلستك الأونلاين", `تم احتساب جلستك مع الرياضي ${athleteName} (${when}). مستحقك من الجلسة: ${earned}.`],
+      coach: ["تم احتساب جلستك الأونلاين", `تم احتساب جلستك مع الرياضي ${athleteName} (${when}).`],
     },
     no_show_athlete: {
       athlete: ["لم تحضر الجلسة", `لم تحضر جلستك مع المدرب ${coachName} (${when})، فتم احتسابها من رصيدك.`],
-      coach: ["الرياضي لم يحضر الجلسة", `الرياضي ${athleteName} لم يحضر جلسة ${when}، وتم احتسابها لك. مستحقك: ${earned}.`],
+      coach: ["الرياضي لم يحضر الجلسة", `الرياضي ${athleteName} لم يحضر جلسة ${when}، وتم احتسابها لك.`],
     },
     no_show_coach: {
       athlete: ["المدرب لم يحضر الجلسة", `المدرب ${coachName} لم يحضر جلسة ${when}. تمت إعادة الجلسة إلى رصيدك.${extText}`],
@@ -1042,6 +1039,17 @@ export const finalizeSession = async (session, now = new Date(), settingsArg = n
       data,
     });
   }
+  // The coach is told the result first, then the warning about its effect on ranking.
+  if (outcome.coachStrike) {
+    await applyCoachStrike({
+      coachId: session.coachId,
+      kind: "noshow",
+      packageId: session.packageId,
+      settings,
+      session,
+    });
+  }
+
   if (session.status === "no_show_coach") {
     await notify({
       recipientId: process.env.ADMIN_USER_ID,
